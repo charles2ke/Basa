@@ -9,6 +9,11 @@
 // startup (and keeps working in environments where IndexedDB is unavailable,
 // such as private browsing modes or the JSDOM test runner) while PouchDB
 // remains the durable, syncable source of truth.
+//
+// When the page is served by the Basa API server (server/), the server injects
+// <meta name="basa-api" content="api/v1">. Only then are writes also pushed to
+// that same-origin REST API and hydrate() merges the server copy, newest
+// `updatedAt` wins. Static hosting (GitHub Pages, file://) never contacts it.
 
 (function (global) {
     'use strict';
@@ -19,8 +24,18 @@
     // overwritten by an older PouchDB document during rehydration.
     const META_KEY = 'basa__meta';
 
+    // Optional API token for servers started with BASA_API_TOKEN.
+    const API_TOKEN_KEY = 'basa__apiToken';
+    const AUTH_SCHEME = 'Bearer';
+    // Set once this browser has merged the server copy at least once.
+    const API_SYNCED_KEY = 'basa__apiSynced';
+
     let pouch = null;
     let writeChain = Promise.resolve();
+    // Remote pushes are enabled after the first successful merge in hydrate().
+    let remoteReady = false;
+    // Last serialised value known to be on the server, per key (skips no-op PUTs).
+    const remoteSnapshot = {};
 
     function hasLocalStorage() {
         try {
@@ -104,6 +119,120 @@
         return writeChain;
     }
 
+    // Base URL of the same-origin Basa API, or null when the page is static.
+    function apiBase() {
+        if (typeof global.fetch !== 'function' || !global.document) return null;
+        const meta = global.document.querySelector('meta[name="basa-api"]');
+        const base = meta && meta.getAttribute('content');
+        return base ? base.replace(/\/+$/, '') : null;
+    }
+
+    function apiHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        const token = readFlag(API_TOKEN_KEY);
+        if (token) headers.Authorization = `${AUTH_SCHEME} ${token}`;
+        return headers;
+    }
+
+    // Push one collection to the server. Pushes wait until hydrate() has merged
+    // the server copy once, so start-up writes of seed data cannot overwrite it.
+    // Resolves true when the server holds the value (a 409 means the server
+    // already has a newer copy, which the next hydrate() picks up).
+    function pushRemote(key, value, timestamp) {
+        const base = apiBase();
+        if (!base || !remoteReady) return Promise.resolve(false);
+        const serialised = JSON.stringify(value);
+        if (remoteSnapshot[key] === serialised) return Promise.resolve(true);
+        return Promise.resolve()
+            .then(() => global.fetch(`${base}/collections/${encodeURIComponent(key)}`, {
+                method: 'PUT',
+                headers: apiHeaders(),
+                body: JSON.stringify({ value: value, updatedAt: timestamp })
+            }))
+            .then((res) => {
+                if (res && res.ok) remoteSnapshot[key] = serialised;
+                return !!(res && res.ok);
+            })
+            .catch(() => false);
+    }
+
+    // Fetch every collection from the server as { key: { value, updatedAt } },
+    // or null when the server cannot be reached.
+    function pullRemote() {
+        const base = apiBase();
+        return Promise.resolve()
+            .then(() => global.fetch(`${base}/collections`, { headers: apiHeaders() }))
+            .then((res) => (res && res.ok ? res.json() : null))
+            .then((data) => (data && typeof data === 'object' && !Array.isArray(data) ? data : null))
+            .catch(() => null);
+    }
+
+    // Write locally (mirror + PouchDB) and to the server, resolving with the
+    // PouchDB result so callers keep the previous contract.
+    function save(key, value, mirrorValue) {
+        const timestamp = new Date().toISOString();
+        writeMirror(key, mirrorValue);
+        writeMeta(key, timestamp);
+        return Promise.all([persist(key, value, timestamp), pushRemote(key, value, timestamp)])
+            .then((results) => results[0]);
+    }
+
+    function readFlag(key) {
+        if (!hasLocalStorage()) return null;
+        try {
+            return global.localStorage.getItem(key);
+        } catch (err) {
+            return null;
+        }
+    }
+
+    // Merge the server copy into `data`. On a device's first sync the server
+    // wins; afterwards the newest `updatedAt` wins and newer local documents
+    // (e.g. written while offline) are pushed back to the server.
+    function mergeRemote(data) {
+        if (!apiBase()) return Promise.resolve(data);
+        return pullRemote().then((remote) => {
+            if (!remote) return data; // offline: keep working locally
+            const firstSync = readFlag(API_SYNCED_KEY) === null;
+            const meta = readMeta();
+            const pushes = [];
+            Object.keys(remote).forEach((key) => {
+                const doc = remote[key];
+                if (!doc || typeof doc.updatedAt !== 'string' || !('value' in doc)) return;
+                remoteSnapshot[key] = JSON.stringify(doc.value);
+                const localTimestamp = meta[key];
+                if (!firstSync && localTimestamp && localTimestamp >= doc.updatedAt) return;
+                data[key] = doc.value;
+                writeMirror(key, JSON.stringify(doc.value));
+                writeMeta(key, doc.updatedAt);
+                pushes.push(persist(key, doc.value, doc.updatedAt));
+            });
+            remoteReady = true;
+            Object.keys(meta).forEach((key) => {
+                const doc = remote[key];
+                if (doc && typeof doc.updatedAt === 'string' && (firstSync || doc.updatedAt >= meta[key])) return;
+                const raw = readMirror(key);
+                if (raw === null || raw === undefined) return;
+                let value;
+                try {
+                    value = JSON.parse(raw);
+                } catch (err) {
+                    value = raw; // legacy unquoted string written by setString()
+                }
+                pushes.push(pushRemote(key, value, meta[key]));
+            });
+            return Promise.all(pushes).then(() => {
+                if (hasLocalStorage()) {
+                    try {
+                        global.localStorage.setItem(API_SYNCED_KEY, new Date().toISOString());
+                    } catch (err) {
+                        /* Without the flag the next load simply trusts the server again. */
+                    }
+                }
+                return data;
+            });
+        });
+    }
     const BasaDB = {
         /** True when the NoSQL (PouchDB/IndexedDB) engine is available. */
         isAvailable() {
@@ -112,7 +241,13 @@
 
         /** Human readable name of the active storage engine. */
         engine() {
-            return getPouch() ? 'PouchDB (IndexedDB)' : 'Local mirror';
+            const local = getPouch() ? 'PouchDB (IndexedDB)' : 'Local mirror';
+            return apiBase() ? `${local} + Basa API` : local;
+        },
+
+        /** True when the page is served by the Basa API server and syncs with it. */
+        isRemoteEnabled() {
+            return apiBase() !== null;
         },
 
         /** Synchronously read a value, falling back to the supplied default. */
@@ -144,18 +279,12 @@
 
         /** Write a plain string value (stored unquoted in the mirror). */
         setString(key, value) {
-            const timestamp = new Date().toISOString();
-            writeMirror(key, String(value));
-            writeMeta(key, timestamp);
-            return persist(key, String(value), timestamp);
+            return save(key, String(value), String(value));
         },
 
         /** Write a value to PouchDB and to the synchronous mirror. */
         set(key, value) {
-            const timestamp = new Date().toISOString();
-            writeMirror(key, JSON.stringify(value));
-            writeMeta(key, timestamp);
-            return persist(key, value, timestamp);
+            return save(key, value, JSON.stringify(value));
         },
 
         /**
@@ -173,11 +302,17 @@
         },
 
         /**
-         * Read every basa document out of PouchDB.
-         * Resolves with a plain `{ key: value }` object (empty when PouchDB
-         * is unavailable or the database has not been populated yet).
+         * Read every basa document out of PouchDB, then merge the Basa API copy
+         * when the page is served by the API server.
+         * Resolves with a plain `{ key: value }` object (empty when no store
+         * is available or nothing has been saved yet).
          */
         hydrate() {
+            return hydrateLocal().then(mergeRemote);
+        }
+    };
+
+    function hydrateLocal() {
             const db = getPouch();
             if (!db) return Promise.resolve({});
 
@@ -205,8 +340,7 @@
                     return data;
                 })
                 .catch(() => ({}));
-        }
-    };
+    }
 
     global.BasaDB = BasaDB;
 }(typeof window !== 'undefined' ? window : globalThis));
