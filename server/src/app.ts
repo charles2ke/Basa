@@ -48,19 +48,20 @@ const CSP_DIRECTIVES = {
 
 const AUTH_SCHEME = 'Bearer';
 
-function sha256(value: string): Buffer {
-    return crypto.createHash('sha256').update(value).digest();
+// Constant-time comparison for equal-length inputs (only the length can leak).
+function tokensMatch(given: string, expected: Buffer): boolean {
+    const candidate = Buffer.from(given, 'utf8');
+    return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
 function requireToken(token: string | null) {
-    const expected = token === null ? null : sha256(token);
+    const expected = token === null ? null : Buffer.from(token, 'utf8');
     return (req: Request, res: Response, next: NextFunction): void => {
         if (expected === null) return next();
         const header = req.get('authorization') ?? '';
         const [scheme, credentials] = header.split(/\s+/, 2);
-        // Hash both sides so the comparison is constant-time regardless of length.
         if (scheme?.toLowerCase() === AUTH_SCHEME.toLowerCase() && credentials
-            && crypto.timingSafeEqual(sha256(credentials), expected)) return next();
+            && tokensMatch(credentials, expected)) return next();
         res.set('WWW-Authenticate', `${AUTH_SCHEME} realm="basa"`);
         res.status(401).json({ error: 'unauthorized' });
     };
@@ -142,8 +143,11 @@ export function createApp({ config, store, logger }: AppDependencies): express.E
                 res.type('html').send(html.replace('<meta charset="UTF-8">', `<meta charset="UTF-8">\n    ${API_META_TAG}`));
             });
         });
-        app.get([...STATIC_FILES.keys()], (req, res) => {
-            res.sendFile(STATIC_FILES.get(req.path) as string, { root: staticDir, dotfiles: 'deny' });
+        app.get([...STATIC_FILES.keys()], (req, res, next) => {
+            // Routing is case-insensitive and ignores trailing slashes; only exact paths are served.
+            const file = STATIC_FILES.get(req.path);
+            if (!file) return next();
+            res.sendFile(file, { root: staticDir, dotfiles: 'deny' });
         });
     }
 

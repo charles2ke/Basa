@@ -169,7 +169,10 @@
 
     // Write locally (mirror + PouchDB) and to the server, resolving with the
     // PouchDB result so callers keep the previous contract.
+    // Unchanged values are skipped so re-saving the whole state does not make
+    // stale collections look newer than edits made on other devices.
     function save(key, value, mirrorValue) {
+        if (readMirror(key) === mirrorValue && readMeta()[key]) return Promise.resolve(true);
         const timestamp = new Date().toISOString();
         writeMirror(key, mirrorValue);
         writeMeta(key, timestamp);

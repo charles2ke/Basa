@@ -260,6 +260,26 @@ describe('BasaDB sync with the Basa API server', () => {
     expect(puts()).toEqual([]);
   });
 
+  test('re-saving an unchanged value does not make a stale copy look newer than the server', async () => {
+    addApiMeta();
+    window.PouchDB = createPouchMock({});
+    mockServer({ vitals: { value: ['v0'], updatedAt: '2026-01-01T00:00:00.000Z' } });
+    let db = loadDb();
+    await db.hydrate();
+    const syncedAt = JSON.parse(window.localStorage.getItem('basa__meta')).vitals;
+
+    // The whole state is re-saved (as saveState() does) while vitals is unchanged
+    await db.set('vitals', ['v0']);
+    expect(JSON.parse(window.localStorage.getItem('basa__meta')).vitals).toBe(syncedAt);
+
+    // Another device added a reading meanwhile: the reload must take it, not push ['v0']
+    mockServer({ vitals: { value: ['v0', 'B-new'], updatedAt: '2026-01-02T00:00:00.000Z' } });
+    db = loadDb();
+    const data = await db.hydrate();
+    expect(data.vitals).toEqual(['v0', 'B-new']);
+    expect(puts()).toEqual([]);
+  });
+
   test('keeps working offline when the server is unreachable or rejects requests', async () => {
     addApiMeta();
     window.PouchDB = createPouchMock({ basa_ok: { _id: 'basa_ok', value: 1 } });

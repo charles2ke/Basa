@@ -139,6 +139,8 @@ describe('static frontend', () => {
         await request(app).get('/vendor/tailwind.min.css').expect(200).expect('Content-Type', /css/);
         await request(app).get('/vendor/README.md').expect(404);
         await request(app).get('/.git/config').expect(404);
+        await request(app).get('/APP.JS').expect(404);
+        await request(app).get('/app.js/').expect(404);
     });
 
     test('static hosting can be disabled for API-only deployments', async () => {
