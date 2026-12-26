@@ -84,8 +84,9 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
     // Navigate back to scheduler and mark the first routine completed
     await openTab(page, "scheduler");
     
-    // Click "Mark Taken" on first routine
-    const markTakenBtn = page.locator("text=Mark Taken").first();
+    // Click "Mark Taken" on first routine. Scope to the scheduler list: once a seeded
+    // routine is overdue the (hidden) overview reminders list also has "Mark Taken" buttons.
+    const markTakenBtn = page.locator("#scheduler-items-container button", { hasText: "Mark Taken" }).first();
     await markTakenBtn.click();
 
     // Check that success check is shown
@@ -525,7 +526,9 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
 
     // Marking it taken clears the reminder
     await openTab(page, "overview");
-    await page.locator("#overview-reminders-list button", { hasText: "Mark Taken" }).first().click();
+    // Target this routine's own row: seeded routines may also be overdue and sort ahead of it
+    await page.locator("#overview-reminders-list > div", { hasText: "Overdue E2E Pill" })
+      .getByRole("button", { name: "Mark Taken" }).click();
     await expect(page.locator("#overview-reminders-list")).not.toContainText("Overdue E2E Pill");
   });
 
