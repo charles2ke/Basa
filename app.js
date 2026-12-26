@@ -448,7 +448,7 @@ function syncWithServer() {
     return BasaDB.sync().then((changed) => {
         renderServerSyncStatus();
         if (!changed || Object.keys(changed).length === 0) return false;
-        applyStoredState({ background: true });
+        applyStoredState({ background: true, changed });
         return true;
     });
 }
@@ -472,6 +472,7 @@ const SERVER_SYNC_MESSAGES = {
     idle: 'Not synced yet.',
     ok: 'Synced with the Basa server.',
     unauthorized: 'The server rejected the API token.',
+    rejected: 'The server rejected a sync request - changes are kept on this device.',
     offline: 'Server unreachable - changes are kept on this device.'
 };
 
@@ -495,7 +496,7 @@ function renderServerSyncStatus() {
     const message = SERVER_SYNC_MESSAGES[info.status] || SERVER_SYNC_MESSAGES.idle;
     const status = document.getElementById('server-sync-status');
     status.textContent = translateReminderText(dict, message);
-    status.classList.toggle('text-red-600', info.status === 'unauthorized');
+    status.classList.toggle('text-red-600', info.status === 'unauthorized' || info.status === 'rejected');
 }
 
 function saveApiToken(token) {
@@ -511,6 +512,7 @@ function saveApiToken(token) {
         const status = BasaDB.syncStatus().status;
         if (status === 'ok') showToast('API token saved. Synced with the Basa server.', 'success');
         else if (status === 'unauthorized') showToast('The server rejected the API token.', 'error');
+        else if (status === 'rejected') showToast('The server rejected a sync request - changes are kept on this device.', 'error');
         else showToast('API token saved. The server is unreachable right now.', 'info');
         return status === 'ok';
     });
@@ -548,11 +550,15 @@ function applyStoredState(options) {
     slider.value = state.geofence.radius;
     document.getElementById('geofence-radius-val').textContent = `${state.geofence.radius} meters`;
     checkGeofenceStatus(false);
-    if (background && isSetupTab(state.activeTab)) {
-        setupFormsStale = true;
-    } else {
-        setupFormsStale = false;
-        renderSetupForms();
+    const profileKeys = ['parentProfiles', 'childProfiles', 'parentProfile', 'childProfile', 'activeParentIndex', 'activeChildIndex'];
+    const profilesChanged = !background || !options.changed || profileKeys.some(key => Object.prototype.hasOwnProperty.call(options.changed, key));
+    if (profilesChanged) {
+        if (background && isSetupTab(state.activeTab)) {
+            setupFormsStale = true;
+        } else {
+            setupFormsStale = false;
+            renderSetupForms();
+        }
     }
     renderEmergencyNumbers();
     updateUI();

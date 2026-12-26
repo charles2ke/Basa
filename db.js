@@ -38,7 +38,7 @@
     let remoteReady = false;
     // Last serialised value known to be on the server, per key (skips no-op PUTs).
     const remoteSnapshot = {};
-    // Outcome of the latest pull: 'idle' | 'ok' | 'unauthorized' | 'offline'.
+    // Outcome of the latest sync: 'idle' | 'ok' | 'unauthorized' | 'rejected' | 'offline'.
     let syncStatus = 'idle';
     let lastSyncedAt = null;
     // Shared promise so overlapping sync requests do not run twice.
@@ -47,6 +47,17 @@
     function hasLocalStorage() {
         try {
             return typeof global.localStorage !== 'undefined' && global.localStorage !== null;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function mirrorMatchesValue(rawMirror, value, mirrorValue) {
+        if (rawMirror === mirrorValue) return true;
+        if (typeof value !== 'string') return false;
+        if (rawMirror === value) return true;
+        try {
+            return JSON.parse(rawMirror) === value;
         } catch (err) {
             return false;
         }
@@ -141,10 +152,17 @@
         return headers;
     }
 
+    function reportPushFailure(status) {
+        if (syncStatus === 'unauthorized') return;
+        if (status === 'unauthorized' || status === 'rejected' || syncStatus !== 'rejected') {
+            syncStatus = status;
+        }
+    }
+
     // Push one collection to the server. Pushes wait until hydrate() has merged
     // the server copy once, so start-up writes of seed data cannot overwrite it.
-    // Resolves true when the server holds the value (a 409 means the server
-    // already has a newer copy, which the next hydrate() picks up).
+    // Resolves true when the server holds the value. A 409 means the server
+    // already has a newer copy, which the next sync picks up.
     function pushRemote(key, value, timestamp) {
         const base = apiBase();
         if (!base || !remoteReady) return Promise.resolve(false);
@@ -157,10 +175,21 @@
                 body: JSON.stringify({ value: value, updatedAt: timestamp })
             }))
             .then((res) => {
-                if (res && res.ok) remoteSnapshot[key] = serialised;
+                if (res && res.ok) {
+                    remoteSnapshot[key] = serialised;
+                } else if (res && (res.status === 401 || res.status === 403)) {
+                    reportPushFailure('unauthorized');
+                } else if (res) {
+                    reportPushFailure('rejected');
+                } else {
+                    reportPushFailure('offline');
+                }
                 return !!(res && res.ok);
             })
-            .catch(() => false);
+            .catch(() => {
+                reportPushFailure('offline');
+                return false;
+            });
     }
 
     // Fetch every collection from the server as { key: { value, updatedAt } },
@@ -193,7 +222,8 @@
     // Unchanged values are skipped so re-saving the whole state does not make
     // stale collections look newer than edits made on other devices.
     function save(key, value, mirrorValue) {
-        if (readMirror(key) === mirrorValue && readMeta()[key]) return Promise.resolve(true);
+        const rawMirror = readMirror(key);
+        if (mirrorMatchesValue(rawMirror, value, mirrorValue) && readMeta()[key]) return Promise.resolve(true);
         const timestamp = new Date().toISOString();
         writeMirror(key, mirrorValue);
         writeMeta(key, timestamp);
@@ -213,20 +243,29 @@
     // Merge the server copy into `data`. On a device's first sync the server
     // wins; afterwards the newest `updatedAt` wins and newer local documents
     // (e.g. written while offline) are pushed back to the server.
-    function mergeRemote(data) {
+    function mergeRemote(data, onlyChanges) {
         if (!apiBase()) return Promise.resolve(data);
         return pullRemote().then((remote) => {
             if (!remote) return data; // offline: keep working locally
             const firstSync = readFlag(API_SYNCED_KEY) === null;
             const meta = readMeta();
             const pushes = [];
+            const remotePushes = [];
             Object.keys(remote).forEach((key) => {
                 const doc = remote[key];
                 if (!doc || typeof doc.updatedAt !== 'string' || !('value' in doc)) return;
                 remoteSnapshot[key] = JSON.stringify(doc.value);
                 const localTimestamp = meta[key];
-                if (!firstSync && localTimestamp && localTimestamp >= doc.updatedAt) return;
-                data[key] = doc.value;
+                const currentMirror = readMirror(key);
+                const sameValue = mirrorMatchesValue(currentMirror, doc.value, JSON.stringify(doc.value));
+                if (!firstSync && localTimestamp && localTimestamp > doc.updatedAt) return;
+                if (localTimestamp === doc.updatedAt && sameValue) {
+                    if (!onlyChanges) data[key] = doc.value;
+                    return;
+                }
+                if (!onlyChanges || !sameValue) {
+                    data[key] = doc.value;
+                }
                 writeMirror(key, JSON.stringify(doc.value));
                 writeMeta(key, doc.updatedAt);
                 pushes.push(persist(key, doc.value, doc.updatedAt));
@@ -243,17 +282,19 @@
                 } catch (err) {
                     value = raw; // legacy unquoted string written by setString()
                 }
-                pushes.push(pushRemote(key, value, meta[key]));
+                remotePushes.push(pushRemote(key, value, meta[key]));
             });
-            return Promise.all(pushes).then(() => {
-                syncStatus = 'ok';
-                lastSyncedAt = new Date().toISOString();
-                if (hasLocalStorage()) {
-                    try {
-                        global.localStorage.setItem(API_SYNCED_KEY, new Date().toISOString());
-                    } catch (err) {
-                        /* Without the flag the next load simply trusts the server again. */
-                    }
+            if (hasLocalStorage()) {
+                try {
+                    global.localStorage.setItem(API_SYNCED_KEY, new Date().toISOString());
+                } catch (err) {
+                    /* Without the flag the next load simply trusts the server again. */
+                }
+            }
+            return Promise.all([Promise.all(pushes), Promise.all(remotePushes)]).then(([, pushResults]) => {
+                if (pushResults.every(Boolean) && syncStatus === 'idle') {
+                    syncStatus = 'ok';
+                    lastSyncedAt = new Date().toISOString();
                 }
                 return data;
             });
@@ -307,7 +348,7 @@
         sync() {
             if (!apiBase()) return Promise.resolve({});
             if (!syncInFlight) {
-                syncInFlight = mergeRemote({}).then((changed) => {
+                syncInFlight = mergeRemote({}, true).then((changed) => {
                     syncInFlight = null;
                     return changed;
                 }, () => {

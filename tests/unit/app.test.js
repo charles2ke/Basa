@@ -1350,10 +1350,17 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(window.state.activeParentIndex).toBe(addingIndex);
     expect(document.getElementById('parent-name').value).toBe('Half typed');
 
-    // The skipped redraw happens the next time a setup tab is opened
+    // Unrelated changes do not redraw the setup form on navigation either
     window.switchTab('overview');
     window.switchTab('setup-parent');
-    expect(document.getElementById('parent-name').value).toBe('');
+    expect(document.getElementById('parent-name').value).toBe('Half typed');
+
+    document.getElementById('parent-phone').value = 'Unsaved phone';
+    window.switchTab('overview');
+    await expect(window.syncWithServer()).resolves.toBe(true);
+    window.switchTab('setup-parent');
+    expect(document.getElementById('parent-name').value).toBe('Half typed');
+    expect(document.getElementById('parent-phone').value).toBe('Unsaved phone');
 
     delete window.BasaDB;
   });
@@ -1410,6 +1417,27 @@ describe('Basa Dashboard Unit Tests', () => {
 
     window.setLanguage('hi');
     expect(status.textContent).toBe('सर्वर ने एपीआई टोकन अस्वीकार कर दिया।');
+
+    delete window.BasaDB;
+  });
+
+  test('a rejected sync request is reported without claiming the server is unreachable', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.BasaDB.sync.mockImplementation(() => {
+      window.BasaDB.setStatus('rejected');
+      return Promise.resolve({});
+    });
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    require('../../app.js');
+
+    await expect(window.saveApiToken('token')).resolves.toBe(false);
+    const status = document.getElementById('server-sync-status');
+    expect(status.textContent).toBe('The server rejected a sync request - changes are kept on this device.');
+    expect(status.classList.contains('text-red-600')).toBe(true);
+    window.setLanguage('hi');
+    expect(status.textContent).toBe('सर्वर ने सिंक अनुरोध अस्वीकार कर दिया - बदलाव इसी उपकरण पर रखे गए हैं।');
 
     delete window.BasaDB;
   });
