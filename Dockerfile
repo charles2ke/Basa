@@ -25,4 +25,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD wget -qO- "http://127.0.0.1:${PORT}/api/health" >/dev/null || exit 1
 
-CMD ["node", "src/index.ts"]
+CMD ["sh", "-c", "case \"${HOST:-127.0.0.1}\" in 127.0.0.1|::1|localhost) ;; *) if [ -z \"$BASA_API_TOKEN\" ]; then echo 'BASA_API_TOKEN is required when listening on a non-loopback address' >&2; exit 1; fi ;; esac; exec node src/index.ts"]

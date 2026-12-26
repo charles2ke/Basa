@@ -177,7 +177,7 @@ from other machines.
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `HOST` / `PORT` | `127.0.0.1` / `3000` | Listen address (the Docker image uses `0.0.0.0`). |
-| `BASA_API_TOKEN` | *(unset)* | Shared secret for `/api/v1`; without it the API is unauthenticated. |
+| `BASA_API_TOKEN` | *(unset)* | Shared secret for `/api/v1`; without it the API is unauthenticated. The Docker image requires it when listening on a non-loopback address. |
 | `BASA_DB_PATH` | `server/data/basa.sqlite` | SQLite file (`/data/basa.sqlite` in Docker). |
 | `BASA_STATIC_DIR` | repository root | Where the frontend files are; set to an empty string for API-only mode. |
 | `BASA_BODY_LIMIT` | `5mb` | Maximum JSON request size. |
