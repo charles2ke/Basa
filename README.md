@@ -153,12 +153,18 @@ build and `npm run serve` stay fully offline and never contact a server.
 `updatedAt` timestamp. Writes still land in PouchDB and the `localStorage` mirror first. When the
 page loads, `db.js` pulls the server copy: on a browser's first sync the server copy wins, after that
 the newest `updatedAt` wins in both directions and local changes made offline are pushed back. Writes
-are only pushed after that merge, and unchanged values are not re-sent.
+are only pushed after that merge, and unchanged values are not re-sent. Sync does not need PouchDB
+(browsers without IndexedDB sync through the `localStorage` mirror), and after startup the app pulls
+again every 60 seconds while the tab is visible, when the tab regains focus and when the browser comes
+back online; views are only re-rendered when the server copy actually changed.
 
 **Authentication:** when `BASA_API_TOKEN` is set, every `/api/v1` request must send it in the
-`Authorization` header. In the browser, store it once from the developer console with
-`localStorage.setItem('basa__apiToken', '<token>')` and reload. Serve the app over HTTPS (for example
-behind a reverse proxy) whenever it is reachable from other machines.
+`Authorization` header. In the browser, open the menu and enter it under **Server Sync** (this
+section only appears when the app is served by the API). The token is kept in this browser's
+`localStorage`, is never shown again, and can be removed with **Clear Token**; the status line below
+it shows whether the last sync succeeded, the server rejected the token, or the server was
+unreachable. Serve the app over HTTPS (for example behind a reverse proxy) whenever it is reachable
+from other machines.
 
 | Endpoint | Description |
 | :--- | :--- |

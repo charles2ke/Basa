@@ -1277,6 +1277,115 @@ describe('Basa Dashboard Unit Tests', () => {
     await expect(window.hydrateFromDatabase()).resolves.toBe(false);
   });
 
+  // BasaDB stand-in for a page served by the Basa API server without PouchDB
+  function remoteOnlyBasaDB(overrides = {}) {
+    let token = '';
+    let status = 'idle';
+    const mirror = (key, fallback) => {
+      const raw = window.localStorage.getItem(`basa_${key}`);
+      return raw === null ? fallback : JSON.parse(raw);
+    };
+    return Object.assign({
+      isAvailable: () => false,
+      isRemoteEnabled: () => true,
+      engine: () => 'Local mirror + Basa API',
+      get: mirror,
+      getString: mirror,
+      set: jest.fn((key, value) => window.localStorage.setItem(`basa_${key}`, JSON.stringify(value))),
+      setString: jest.fn((key, value) => window.localStorage.setItem(`basa_${key}`, JSON.stringify(String(value)))),
+      hydrate: jest.fn(() => { status = 'ok'; return Promise.resolve({}); }),
+      sync: jest.fn(() => { status = 'ok'; return Promise.resolve({}); }),
+      getApiToken: () => token,
+      setApiToken: jest.fn((value) => { token = value; return true; }),
+      syncStatus: () => ({ status, lastSyncedAt: null }),
+      setStatus: (value) => { status = value; }
+    }, overrides);
+  }
+
+  test('server sync runs at startup even without PouchDB', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+
+    require('../../app.js');
+    await expect(window.hydrateFromDatabase()).resolves.toBe(false);
+
+    expect(window.BasaDB.hydrate).toHaveBeenCalled();
+    expect(window.BasaDB.set).toHaveBeenCalledWith('routines', expect.any(Array));
+    expect(document.getElementById('server-sync').classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('server-sync-status').textContent).toBe('Synced with the Basa server.');
+
+    delete window.BasaDB;
+  });
+
+  test('later syncs re-render only when the server changed something', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+
+    await expect(window.syncWithServer()).resolves.toBe(false);
+
+    window.localStorage.setItem('basa_viewMode', JSON.stringify('parent'));
+    window.BasaDB.sync.mockImplementation(() => Promise.resolve({ viewMode: 'parent' }));
+    await expect(window.syncWithServer()).resolves.toBe(true);
+    expect(window.state.viewMode).toBe('parent');
+
+    delete window.BasaDB;
+  });
+
+  test('the server sync section stays hidden on static hosting', () => {
+    require('../../app.js');
+    expect(document.getElementById('server-sync').classList.contains('hidden')).toBe(true);
+  });
+
+  test('the API token is saved from the drawer form and never echoed back', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+
+    const input = document.getElementById('api-token-input');
+    expect(input.type).toBe('password');
+    expect(document.getElementById('btn-clear-api-token').disabled).toBe(true);
+
+    await expect(window.saveApiToken('  ')).resolves.toBe(false);
+    expect(window.BasaDB.setApiToken).not.toHaveBeenCalled();
+
+    input.value = 'secret-token';
+    document.getElementById('server-sync').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(window.BasaDB.setApiToken).toHaveBeenCalledWith('secret-token');
+    expect(window.BasaDB.sync).toHaveBeenCalled();
+    expect(input.value).toBe('');
+    expect(input.placeholder).toBe('Token saved on this device');
+    expect(document.body.innerHTML).not.toContain('secret-token');
+    expect(document.getElementById('toast-container').textContent).toContain('API token saved. Synced with the Basa server.');
+
+    document.getElementById('btn-clear-api-token').click();
+    expect(window.BasaDB.setApiToken).toHaveBeenLastCalledWith('');
+    expect(input.placeholder).toBe('API token');
+
+    delete window.BasaDB;
+  });
+
+  test('a rejected API token is reported', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.BasaDB.sync.mockImplementation(() => {
+      window.BasaDB.setStatus('unauthorized');
+      return Promise.resolve({});
+    });
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    require('../../app.js');
+
+    await expect(window.saveApiToken('wrong')).resolves.toBe(false);
+    const status = document.getElementById('server-sync-status');
+    expect(status.textContent).toBe('The server rejected the API token.');
+    expect(status.classList.contains('text-red-600')).toBe(true);
+
+    window.setLanguage('hi');
+    expect(status.textContent).toBe('सर्वर ने एपीआई टोकन अस्वीकार कर दिया।');
+
+    delete window.BasaDB;
+  });
+
   test('wearable providers connect, persist and disconnect', () => {
     require('../../app.js');
 

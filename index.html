@@ -176,6 +176,25 @@
                     <p id="backup-status" class="text-[10px] text-gray-500">All data stays on this device.</p>
                 </div>
 
+                <!-- Basa API token and sync status (only shown when served by the Basa API server) -->
+                <form id="server-sync" class="space-y-2 hidden" autocomplete="off">
+                    <p class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Server Sync</p>
+                    <label for="api-token-input" class="sr-only">API token</label>
+                    <input id="api-token-input" type="password" autocomplete="off" spellcheck="false" placeholder="API token"
+                        class="w-full bg-white border border-gray-200 text-gray-700 rounded-lg text-xs px-2 py-1.5">
+                    <div class="flex items-center gap-2">
+                        <button id="btn-save-api-token" type="submit"
+                            class="flex-1 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs font-semibold px-2 py-1.5 hover:bg-gray-100 hover:text-gray-900 transition">
+                            Save Token
+                        </button>
+                        <button id="btn-clear-api-token" type="button"
+                            class="flex-1 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs font-semibold px-2 py-1.5 hover:bg-gray-100 hover:text-gray-900 transition">
+                            Clear Token
+                        </button>
+                    </div>
+                    <p id="server-sync-status" data-i18n-managed role="status" class="text-[10px] text-gray-500">Not synced yet.</p>
+                </form>
+
                 <div class="text-xs text-gray-600">
                     <p class="font-bold">Home Ambient Stats</p>
                     <div class="mt-1 flex justify-between">

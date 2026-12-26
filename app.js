@@ -381,6 +381,14 @@ function init() {
     });
     document.getElementById('import-backup-file').addEventListener('change', handleImportBackupChange);
 
+    // Basa API token (only visible when served by the Basa API server)
+    document.getElementById('server-sync').addEventListener('submit', (e) => {
+        e.preventDefault();
+        saveApiToken(document.getElementById('api-token-input').value);
+    });
+    document.getElementById('btn-clear-api-token').addEventListener('click', clearApiToken);
+    renderServerSyncStatus();
+
     // Overdue reminder badge jumps straight to the daily schedule
     document.getElementById('reminder-alert-badge').addEventListener('click', () => switchTab('scheduler'));
     applyTheme(state.theme);
@@ -405,34 +413,129 @@ function init() {
     if (engineLabel && typeof BasaDB !== 'undefined' && BasaDB) {
         engineLabel.textContent = `Storage: ${BasaDB.engine()}`;
     }
-    hydrateFromDatabase();
+    hydrateFromDatabase().then(startServerSync);
 
     // Resolve emergency service numbers for the current IP location
     detectEmergencyLocation(false);
 }
 
 // Re-read the state from the NoSQL database once its asynchronous handle is ready
+// (or, without PouchDB, merge the Basa API server copy when served by it)
 function hydrateFromDatabase() {
-    if (typeof BasaDB === 'undefined' || !BasaDB || !BasaDB.isAvailable()) {
-        return Promise.resolve(false);
-    }
+    if (typeof BasaDB === 'undefined' || !BasaDB) return Promise.resolve(false);
+    const remote = isServerSyncEnabled();
+    if (!BasaDB.isAvailable() && !remote) return Promise.resolve(false);
 
     return BasaDB.hydrate().then((data) => {
+        renderServerSyncStatus();
         if (!data || Object.keys(data).length === 0) {
             saveState(); // First run: publish the seeded state into the database
             return false;
         }
-        loadStateFromStorage();
-        setViewMode(state.viewMode);
-        const slider = document.getElementById('geofence-radius-slider');
-        slider.value = state.geofence.radius;
-        document.getElementById('geofence-radius-val').textContent = `${state.geofence.radius} meters`;
-        checkGeofenceStatus(false);
-        renderSetupForms();
-        renderEmergencyNumbers();
-        updateUI();
+        applyStoredState();
         return true;
     });
+}
+
+function isServerSyncEnabled() {
+    return typeof BasaDB !== 'undefined' && !!BasaDB &&
+        typeof BasaDB.isRemoteEnabled === 'function' && BasaDB.isRemoteEnabled();
+}
+
+// Pull changes other devices pushed to the Basa API server since the last sync
+function syncWithServer() {
+    if (!isServerSyncEnabled() || typeof BasaDB.sync !== 'function') return Promise.resolve(false);
+    return BasaDB.sync().then((changed) => {
+        renderServerSyncStatus();
+        if (!changed || Object.keys(changed).length === 0) return false;
+        applyStoredState();
+        return true;
+    });
+}
+
+const SERVER_SYNC_INTERVAL_MS = 60 * 1000;
+let serverSyncTimer = null;
+
+// Keep syncing after startup: periodically while visible, on focus and when back online
+function startServerSync() {
+    if (!isServerSyncEnabled() || serverSyncTimer !== null) return;
+    const syncIfVisible = () => {
+        if (document.visibilityState !== 'hidden') syncWithServer();
+    };
+    serverSyncTimer = setInterval(syncIfVisible, SERVER_SYNC_INTERVAL_MS);
+    window.addEventListener('online', () => syncWithServer());
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+}
+
+const SERVER_SYNC_MESSAGES = {
+    idle: 'Not synced yet.',
+    ok: 'Synced with the Basa server.',
+    unauthorized: 'The server rejected the API token.',
+    offline: 'Server unreachable - changes are kept on this device.'
+};
+
+function renderServerSyncStatus() {
+    const section = document.getElementById('server-sync');
+    if (!section) return;
+    const enabled = isServerSyncEnabled();
+    section.classList.toggle('hidden', !enabled);
+    if (!enabled) return;
+
+    const hasToken = typeof BasaDB.getApiToken === 'function' && BasaDB.getApiToken() !== '';
+    const input = document.getElementById('api-token-input');
+    // Never echo the stored token back into the page
+    const placeholder = hasToken ? 'Token saved on this device' : 'API token';
+    const dict = languageDictionary(state.language);
+    input.dataset.i18nplaceholder = placeholder;
+    input.placeholder = translateReminderText(dict, placeholder);
+    document.getElementById('btn-clear-api-token').disabled = !hasToken;
+
+    const info = typeof BasaDB.syncStatus === 'function' ? BasaDB.syncStatus() : { status: 'idle' };
+    const message = SERVER_SYNC_MESSAGES[info.status] || SERVER_SYNC_MESSAGES.idle;
+    const status = document.getElementById('server-sync-status');
+    status.textContent = translateReminderText(dict, message);
+    status.classList.toggle('text-red-600', info.status === 'unauthorized');
+}
+
+function saveApiToken(token) {
+    if (!isServerSyncEnabled()) return Promise.resolve(false);
+    const value = String(token == null ? '' : token).trim();
+    if (!value) {
+        showToast('Enter the API token first.', 'error');
+        return Promise.resolve(false);
+    }
+    BasaDB.setApiToken(value);
+    document.getElementById('api-token-input').value = '';
+    return syncWithServer().then(() => {
+        const status = BasaDB.syncStatus().status;
+        if (status === 'ok') showToast('API token saved. Synced with the Basa server.', 'success');
+        else if (status === 'unauthorized') showToast('The server rejected the API token.', 'error');
+        else showToast('API token saved. The server is unreachable right now.', 'info');
+        return status === 'ok';
+    });
+}
+
+function clearApiToken() {
+    if (!isServerSyncEnabled()) return false;
+    BasaDB.setApiToken('');
+    document.getElementById('api-token-input').value = '';
+    renderServerSyncStatus();
+    showToast('API token removed from this device.', 'info');
+    return true;
+}
+
+// Re-render every view from the freshly merged storage mirror
+function applyStoredState() {
+    loadStateFromStorage();
+    setViewMode(state.viewMode);
+    const slider = document.getElementById('geofence-radius-slider');
+    slider.value = state.geofence.radius;
+    document.getElementById('geofence-radius-val').textContent = `${state.geofence.radius} meters`;
+    checkGeofenceStatus(false);
+    renderSetupForms();
+    renderEmergencyNumbers();
+    updateUI();
 }
 
 // Persist the current state into the NoSQL database (with synchronous mirror)
@@ -687,6 +790,7 @@ function setLanguage(code) {
     translateDocument();
     // Reminder labels are generated at render time, so redraw them in the new language
     if (typeof renderReminders === 'function') renderReminders();
+    if (typeof renderServerSyncStatus === 'function') renderServerSyncStatus();
 }
 
 // Replace every known English phrase with its translation (or restore English)
@@ -3011,5 +3115,9 @@ if (typeof window !== 'undefined') {
     window.detectEmergencyLocation = detectEmergencyLocation;
     window.getEmergencyNumbers = getEmergencyNumbers;
     window.hydrateFromDatabase = hydrateFromDatabase;
+    window.syncWithServer = syncWithServer;
+    window.saveApiToken = saveApiToken;
+    window.clearApiToken = clearApiToken;
+    window.renderServerSyncStatus = renderServerSyncStatus;
     window.EMERGENCY_NUMBERS = EMERGENCY_NUMBERS;
 }

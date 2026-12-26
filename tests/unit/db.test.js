@@ -305,4 +305,62 @@ describe('BasaDB sync with the Basa API server', () => {
     window.fetch = jest.fn(() => Promise.reject(new Error('offline again')));
     await expect(db.set('routines', [2])).resolves.toBe(true);
   });
+
+  test('stores and clears the API token and reports unauthorized pulls', async () => {
+    addApiMeta();
+    const db = loadDb();
+
+    expect(db.getApiToken()).toBe('');
+    expect(db.syncStatus().status).toBe('idle');
+    expect(db.setApiToken('  abc123  ')).toBe(true);
+    expect(db.getApiToken()).toBe('abc123');
+
+    window.fetch = jest.fn(() => jsonResponse(401, { error: 'unauthorized' }));
+    await expect(db.sync()).resolves.toEqual({});
+    expect(db.syncStatus().status).toBe('unauthorized');
+
+    window.fetch = jest.fn(() => Promise.reject(new Error('offline')));
+    await db.sync();
+    expect(db.syncStatus().status).toBe('offline');
+
+    expect(db.setApiToken('')).toBe(true);
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
+  });
+
+  test('syncs and pushes without PouchDB, resolving with only server-changed keys', async () => {
+    addApiMeta();
+    const db = loadDb();
+    expect(db.isAvailable()).toBe(false);
+
+    await db.set('theme', 'light');
+    await db.hydrate();
+    expect(db.syncStatus().status).toBe('ok');
+    expect(db.syncStatus().lastSyncedAt).not.toBeNull();
+    expect(puts().map(([url]) => url)).toEqual(['api/v1/collections/theme']);
+
+    // Local writes are pushed straight away after the first merge
+    window.fetch.mockClear();
+    await db.set('theme', 'dark');
+    expect(puts().map(([url]) => url)).toEqual(['api/v1/collections/theme']);
+
+    // Another device wrote newer notes to the server
+    const later = new Date(Date.now() + 60000).toISOString();
+    mockServer({
+      theme: { value: 'dark', updatedAt: JSON.parse(window.localStorage.getItem('basa__meta')).theme },
+      careNotes: { value: ['from B'], updatedAt: later }
+    });
+    await expect(db.sync()).resolves.toEqual({ careNotes: ['from B'] });
+    expect(db.get('careNotes', [])).toEqual(['from B']);
+    expect(puts()).toEqual([]);
+
+    // Nothing new: an empty change set
+    await expect(db.sync()).resolves.toEqual({});
+  });
+
+  test('sync does nothing when the page is not served by the API', async () => {
+    const db = loadDb();
+    await expect(db.sync()).resolves.toEqual({});
+    expect(window.fetch).not.toHaveBeenCalled();
+  });
 });

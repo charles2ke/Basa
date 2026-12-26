@@ -13,7 +13,9 @@
 // When the page is served by the Basa API server (server/), the server injects
 // <meta name="basa-api" content="api/v1">. Only then are writes also pushed to
 // that same-origin REST API and hydrate() merges the server copy, newest
-// `updatedAt` wins. Static hosting (GitHub Pages, file://) never contacts it.
+// `updatedAt` wins. sync() repeats that merge later (it works without PouchDB).
+// The optional API token is managed with getApiToken()/setApiToken().
+// Static hosting (GitHub Pages, file://) never contacts it.
 
 (function (global) {
     'use strict';
@@ -36,6 +38,11 @@
     let remoteReady = false;
     // Last serialised value known to be on the server, per key (skips no-op PUTs).
     const remoteSnapshot = {};
+    // Outcome of the latest pull: 'idle' | 'ok' | 'unauthorized' | 'offline'.
+    let syncStatus = 'idle';
+    let lastSyncedAt = null;
+    // Shared promise so overlapping sync requests do not run twice.
+    let syncInFlight = null;
 
     function hasLocalStorage() {
         try {
@@ -160,11 +167,25 @@
     // or null when the server cannot be reached.
     function pullRemote() {
         const base = apiBase();
+        syncStatus = 'idle';
         return Promise.resolve()
             .then(() => global.fetch(`${base}/collections`, { headers: apiHeaders() }))
-            .then((res) => (res && res.ok ? res.json() : null))
-            .then((data) => (data && typeof data === 'object' && !Array.isArray(data) ? data : null))
-            .catch(() => null);
+            .then((res) => {
+                if (res && (res.status === 401 || res.status === 403)) {
+                    syncStatus = 'unauthorized';
+                    return null;
+                }
+                return res && res.ok ? res.json() : null;
+            })
+            .then((data) => {
+                if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+                if (syncStatus !== 'unauthorized') syncStatus = 'offline';
+                return null;
+            })
+            .catch(() => {
+                syncStatus = 'offline';
+                return null;
+            });
     }
 
     // Write locally (mirror + PouchDB) and to the server, resolving with the
@@ -225,6 +246,8 @@
                 pushes.push(pushRemote(key, value, meta[key]));
             });
             return Promise.all(pushes).then(() => {
+                syncStatus = 'ok';
+                lastSyncedAt = new Date().toISOString();
                 if (hasLocalStorage()) {
                     try {
                         global.localStorage.setItem(API_SYNCED_KEY, new Date().toISOString());
@@ -251,6 +274,48 @@
         /** True when the page is served by the Basa API server and syncs with it. */
         isRemoteEnabled() {
             return apiBase() !== null;
+        },
+
+        /** API token sent to the Basa API server, or '' when none is stored. */
+        getApiToken() {
+            return readFlag(API_TOKEN_KEY) || '';
+        },
+
+        /** Store (or, for an empty value, remove) the API token on this device. */
+        setApiToken(token) {
+            const value = String(token == null ? '' : token).trim();
+            if (!hasLocalStorage()) return false;
+            try {
+                if (value) global.localStorage.setItem(API_TOKEN_KEY, value);
+                else global.localStorage.removeItem(API_TOKEN_KEY);
+                return true;
+            } catch (err) {
+                return false;
+            }
+        },
+
+        /** Result of the latest server sync: { status, lastSyncedAt }. */
+        syncStatus() {
+            return { status: syncStatus, lastSyncedAt: lastSyncedAt };
+        },
+
+        /**
+         * Pull and merge the server copy without re-reading PouchDB.
+         * Resolves with only the `{ key: value }` pairs the server changed
+         * (empty when nothing changed, offline, or not served by the API).
+         */
+        sync() {
+            if (!apiBase()) return Promise.resolve({});
+            if (!syncInFlight) {
+                syncInFlight = mergeRemote({}).then((changed) => {
+                    syncInFlight = null;
+                    return changed;
+                }, () => {
+                    syncInFlight = null;
+                    return {};
+                });
+            }
+            return syncInFlight;
         },
 
         /** Synchronously read a value, falling back to the supplied default. */
