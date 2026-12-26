@@ -120,3 +120,189 @@ describe('BasaDB persistence layer', () => {
     await expect(db.hydrate()).resolves.toEqual({ ok: 1 });
   });
 });
+
+describe('BasaDB sync with the Basa API server', () => {
+  function addApiMeta() {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'basa-api');
+    meta.setAttribute('content', 'api/v1/');
+    document.head.appendChild(meta);
+  }
+
+  function jsonResponse(status, body) {
+    return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
+  }
+
+  // Fake server: GET returns `remote`, PUT answers 200 and records the body.
+  function mockServer(remote) {
+    window.fetch = jest.fn((url, init) => (init && init.method === 'PUT' ? jsonResponse(200, {}) : jsonResponse(200, remote)));
+  }
+
+  function puts() {
+    return window.fetch.mock.calls.filter(([, init]) => init && init.method === 'PUT')
+      .map(([url, init]) => [url, JSON.parse(init.body)]);
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    delete window.PouchDB;
+    document.head.innerHTML = '';
+    mockServer({});
+  });
+
+  afterEach(() => {
+    delete window.fetch;
+    document.head.innerHTML = '';
+  });
+
+  test('never contacts a server when the page is not served by the API', async () => {
+    const db = loadDb();
+
+    expect(db.isRemoteEnabled()).toBe(false);
+    await db.set('routines', [1]);
+    await expect(db.hydrate()).resolves.toEqual({});
+    expect(window.fetch).not.toHaveBeenCalled();
+  });
+
+  test('holds back pushes until the server copy has been merged, then pushes changed values', async () => {
+    addApiMeta();
+    window.PouchDB = createPouchMock({});
+    const db = loadDb();
+
+    expect(db.isRemoteEnabled()).toBe(true);
+    expect(db.engine()).toBe('PouchDB (IndexedDB) + Basa API');
+
+    // Start-up writes stay local until hydrate() has talked to the server
+    await expect(db.set('routines', [{ id: 1 }])).resolves.toBe(true);
+    expect(window.fetch).not.toHaveBeenCalled();
+
+    // First sync with an empty server publishes the local documents
+    await db.hydrate();
+    expect(puts()).toEqual([
+      ['api/v1/collections/routines', { value: [{ id: 1 }], updatedAt: JSON.parse(window.localStorage.getItem('basa__meta')).routines }]
+    ]);
+    expect(window.localStorage.getItem('basa__apiSynced')).not.toBeNull();
+
+    window.fetch.mockClear();
+    await db.set('routines', [{ id: 1 }]); // unchanged - no request
+    await db.setString('viewMode', 'parent');
+    expect(puts()).toEqual([
+      ['api/v1/collections/viewMode', { value: 'parent', updatedAt: JSON.parse(window.localStorage.getItem('basa__meta')).viewMode }]
+    ]);
+    expect(window.fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+  });
+
+  test('sends the stored API token', async () => {
+    addApiMeta();
+    window.localStorage.setItem('basa__apiToken', 'secret');
+    const db = loadDb();
+
+    await db.hydrate();
+    expect(window.fetch.mock.calls[0][1].headers.Authorization).toBe(['Bearer', 'secret'].join(' '));
+  });
+
+  test('the server wins on the first sync of a device', async () => {
+    addApiMeta();
+    const store = {};
+    window.PouchDB = createPouchMock(store);
+    mockServer({ careNotes: { value: ['from server'], updatedAt: '2026-01-01T00:00:00.000Z' } });
+    const db = loadDb();
+
+    // Seed data written during start-up carries a newer timestamp
+    await db.set('careNotes', ['seed']);
+    await db.set('theme', 'light');
+
+    const data = await db.hydrate();
+
+    expect(data.careNotes).toEqual(['from server']);
+    expect(db.get('careNotes', [])).toEqual(['from server']);
+    expect(store.basa_careNotes.value).toEqual(['from server']);
+    expect(puts()).toEqual([['api/v1/collections/theme', expect.objectContaining({ value: 'light' })]]);
+  });
+
+  test('after the first sync the newest updatedAt wins in both directions', async () => {
+    addApiMeta();
+    const store = {};
+    window.PouchDB = createPouchMock(store);
+    window.localStorage.setItem('basa__apiSynced', '2026-01-01T00:00:00.000Z');
+    window.localStorage.setItem('basa_careNotes', JSON.stringify(['local newer']));
+    window.localStorage.setItem('basa_viewMode', 'parent');
+    window.localStorage.setItem('basa_vitals', JSON.stringify(['local older']));
+    window.localStorage.setItem('basa__meta', JSON.stringify({
+      careNotes: '2026-03-01T00:00:00.000Z',
+      viewMode: '2026-03-01T00:00:00.000Z',
+      vitals: '2026-01-01T00:00:00.000Z',
+      orphan: '2026-01-01T00:00:00.000Z'
+    }));
+    mockServer({
+      careNotes: { value: ['server older'], updatedAt: '2026-02-01T00:00:00.000Z' },
+      vitals: { value: ['server newer'], updatedAt: '2026-02-01T00:00:00.000Z' },
+      routines: { value: [{ id: 9 }], updatedAt: '2026-02-01T00:00:00.000Z' },
+      broken: { updatedAt: 5 }
+    });
+    const db = loadDb();
+
+    const data = await db.hydrate();
+
+    expect(data).toEqual({ vitals: ['server newer'], routines: [{ id: 9 }] });
+    expect(db.get('vitals', [])).toEqual(['server newer']);
+    expect(db.get('careNotes', [])).toEqual(['local newer']);
+    expect(store.basa_routines.value).toEqual([{ id: 9 }]);
+    expect(JSON.parse(window.localStorage.getItem('basa__meta')).vitals).toBe('2026-02-01T00:00:00.000Z');
+    expect(puts()).toEqual([
+      ['api/v1/collections/careNotes', { value: ['local newer'], updatedAt: '2026-03-01T00:00:00.000Z' }],
+      ['api/v1/collections/viewMode', { value: 'parent', updatedAt: '2026-03-01T00:00:00.000Z' }]
+    ]);
+
+    // Values just merged from the server are not echoed back
+    window.fetch.mockClear();
+    await db.set('vitals', ['server newer']);
+    expect(puts()).toEqual([]);
+  });
+
+  test('re-saving an unchanged value does not make a stale copy look newer than the server', async () => {
+    addApiMeta();
+    window.PouchDB = createPouchMock({});
+    mockServer({ vitals: { value: ['v0'], updatedAt: '2026-01-01T00:00:00.000Z' } });
+    let db = loadDb();
+    await db.hydrate();
+    const syncedAt = JSON.parse(window.localStorage.getItem('basa__meta')).vitals;
+
+    // The whole state is re-saved (as saveState() does) while vitals is unchanged
+    await db.set('vitals', ['v0']);
+    expect(JSON.parse(window.localStorage.getItem('basa__meta')).vitals).toBe(syncedAt);
+
+    // Another device added a reading meanwhile: the reload must take it, not push ['v0']
+    mockServer({ vitals: { value: ['v0', 'B-new'], updatedAt: '2026-01-02T00:00:00.000Z' } });
+    db = loadDb();
+    const data = await db.hydrate();
+    expect(data.vitals).toEqual(['v0', 'B-new']);
+    expect(puts()).toEqual([]);
+  });
+
+  test('keeps working offline when the server is unreachable or rejects requests', async () => {
+    addApiMeta();
+    window.PouchDB = createPouchMock({ basa_ok: { _id: 'basa_ok', value: 1 } });
+    window.fetch = jest.fn(() => Promise.reject(new Error('offline')));
+    let db = loadDb();
+
+    await expect(db.hydrate()).resolves.toEqual({ ok: 1 });
+    await expect(db.set('routines', [1])).resolves.toBe(true);
+    expect(window.localStorage.getItem('basa__apiSynced')).toBeNull();
+
+    window.fetch = jest.fn(() => jsonResponse(401, { error: 'unauthorized' }));
+    db = loadDb();
+    await expect(db.hydrate()).resolves.toEqual({ ok: 1, routines: [1] });
+
+    window.fetch = jest.fn(() => jsonResponse(200, ['not', 'an', 'object']));
+    db = loadDb();
+    await expect(db.hydrate()).resolves.toEqual({ ok: 1, routines: [1] });
+
+    // A server that accepts the GET but fails the PUT does not break saving
+    mockServer({});
+    db = loadDb();
+    await db.hydrate();
+    window.fetch = jest.fn(() => Promise.reject(new Error('offline again')));
+    await expect(db.set('routines', [2])).resolves.toBe(true);
+  });
+});

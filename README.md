@@ -7,6 +7,10 @@ device. Open `index.html` (or the live demo) and everything - routines, vitals, 
 records and profiles - is stored locally in the browser. The only exception is an outbound
 IP-based country lookup used to show the correct local emergency numbers (see [Privacy](#privacy)).
 
+For families or care teams who want to share one care record across several devices, Basa also
+ships an optional self-hosted backend (TypeScript + Express + SQLite, Docker-ready) - see
+[Backend API](#backend-api). The static site keeps working without it.
+
 ## Contents
 
 - [Live Demo](#live-demo)
@@ -14,6 +18,7 @@ IP-based country lookup used to show the correct local emergency numbers (see [P
 - [Everyday Use](#everyday-use)
 - [Accessibility & Keyboard](#accessibility--keyboard)
 - [Features](#features)
+- [Backend API](#backend-api)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
 - [Data Storage](#data-storage)
@@ -116,6 +121,64 @@ blocking pop-up dialog.
 - **Toast Confirmations**: Saving a routine, vital, note, vault record or backup confirms with a dismissible toast in an `aria-live` region instead of a blocking dialog.
 - **Keyboard & Screen Reader Friendly**: Skip-to-content link, focus-trapped navigation drawer, visible focus rings and `prefers-reduced-motion` support.
 
+## Backend API
+
+The optional backend in `server/` lets several devices share the same care record. It is written in
+TypeScript, runs on Node.js 24 LTS (>= 22.18 works) without a build step, and uses:
+
+| Concern | Technology |
+| :--- | :--- |
+| HTTP framework | [Express 5](https://expressjs.com/) |
+| Persistence | SQLite via Node's built-in `node:sqlite` (WAL mode, one row per collection) |
+| Validation | [Zod](https://zod.dev/) schemas for keys and request bodies |
+| Security | [Helmet](https://helmetjs.github.io/) headers + CSP, rate limiting, body-size limit, shared-secret API token |
+| Logging | Structured JSON logs with [pino](https://getpino.io/) (Authorization headers redacted) |
+| Packaging | `Dockerfile` (non-root, health check) and `docker-compose.yml` |
+| Tests | `node:test` + [supertest](https://github.com/ladjs/supertest), type-checked with `tsc` |
+
+```bash
+cd server
+npm install
+BASA_API_TOKEN=change-me npm start      # http://127.0.0.1:3000 (frontend + API)
+
+# or with Docker
+BASA_API_TOKEN=change-me docker compose up --build
+```
+
+The server serves the frontend itself and adds `<meta name="basa-api" content="api/v1">` to
+`index.html`. Only when that tag is present does `db.js` sync with the API, so the GitHub Pages
+build and `npm run serve` stay fully offline and never contact a server.
+
+**How sync works:** every collection (routines, vitals, care notes, ...) is one document with an
+`updatedAt` timestamp. Writes still land in PouchDB and the `localStorage` mirror first. When the
+page loads, `db.js` pulls the server copy: on a browser's first sync the server copy wins, after that
+the newest `updatedAt` wins in both directions and local changes made offline are pushed back. Writes
+are only pushed after that merge, and unchanged values are not re-sent.
+
+**Authentication:** when `BASA_API_TOKEN` is set, every `/api/v1` request must send it in the
+`Authorization` header. In the browser, store it once from the developer console with
+`localStorage.setItem('basa__apiToken', '<token>')` and reload. Serve the app over HTTPS (for example
+behind a reverse proxy) whenever it is reachable from other machines.
+
+| Endpoint | Description |
+| :--- | :--- |
+| `GET /api/health` | Liveness/readiness, including a database check (no token needed). |
+| `GET /api/v1/collections` | Every collection as `{ key: { value, updatedAt } }`. |
+| `GET /api/v1/collections/:key` | One collection. |
+| `PUT /api/v1/collections/:key` | Body `{ value, updatedAt }`; `409` returns the newer stored copy. |
+| `DELETE /api/v1/collections/:key` | Remove a collection. |
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `HOST` / `PORT` | `127.0.0.1` / `3000` | Listen address (the Docker image uses `0.0.0.0`). |
+| `BASA_API_TOKEN` | *(unset)* | Shared secret for `/api/v1`; without it the API is unauthenticated. |
+| `BASA_DB_PATH` | `server/data/basa.sqlite` | SQLite file (`/data/basa.sqlite` in Docker). |
+| `BASA_STATIC_DIR` | repository root | Where the frontend files are; set to an empty string for API-only mode. |
+| `BASA_BODY_LIMIT` | `5mb` | Maximum JSON request size. |
+| `BASA_RATE_LIMIT` | `300` | Requests per client per minute on `/api`. |
+| `TRUST_PROXY` | `false` | Set to `true` behind one reverse proxy so rate limiting sees client IPs. |
+| `LOG_LEVEL` | `info` | pino log level. |
+
 ## Project Structure
 
 | Path | Purpose |
@@ -130,6 +193,8 @@ blocking pop-up dialog.
 | `tests/unit` | Jest + JSDOM unit tests for `app.js` and `db.js`. |
 | `tests/e2e` | Playwright end-to-end and responsive layout tests. |
 | `scripts/update-readme.js` | CI helper that refreshes the badges and metrics above. |
+| `server/` | Optional backend: TypeScript + Express REST API with SQLite storage ([Backend API](#backend-api)). |
+| `Dockerfile`, `docker-compose.yml` | Container image running the backend and serving the frontend. |
 
 ## Testing
 
@@ -138,11 +203,15 @@ npm test             # Jest unit tests (JSDOM)
 npm run test:coverage  # unit tests with a coverage report in coverage/
 npm run test:e2e     # Playwright end-to-end tests (starts the dev server automatically)
 npm run build:css    # regenerate vendor/tailwind.min.css after changing Tailwind classes
+
+cd server
+npm test             # backend API tests (node:test + supertest)
+npm run typecheck    # TypeScript type check of the backend
 ```
 
 Playwright browsers are installed once with `npx playwright install --with-deps chromium`.
 The GitHub Actions pipeline checks that the compiled CSS is current, runs the unit tests with
-coverage and the Playwright suite, and only then deploys to GitHub Pages and rewrites the badge
+coverage, type-checks and tests the backend, runs the Playwright suite, and only then deploys to GitHub Pages and rewrites the badge
 sections of this file. Coverage output in `coverage/` is generated locally and is not committed.
 
 ## Data Storage
@@ -150,9 +219,11 @@ State is persisted through `db.js`, a thin wrapper around PouchDB (Apache-2.0, v
 
 ## Privacy
 
-Basa has no backend. Records live in the browser's IndexedDB (with a `localStorage` mirror) and
+The hosted site has no backend. Records live in the browser's IndexedDB (with a `localStorage` mirror) and
 are only shared when *you* export a backup file. The only outbound request is an IP-based country
 lookup used to show the correct local emergency numbers, and that can be overridden manually.
+If you run the optional [backend](#backend-api) yourself, records are additionally stored in its
+SQLite database so your other devices can load them; nothing is sent to any third party.
 
 A Content-Security-Policy in `index.html` allows only same-origin scripts and styles and restricts
 network access to that lookup (`https://ipapi.co`). Text from forms and imported backup files is
