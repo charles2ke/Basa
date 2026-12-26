@@ -35,6 +35,14 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
+      - name: Verify compiled Tailwind CSS is up to date
+        run: |
+          npm run build:css
+          git diff --exit-code -- vendor/tailwind.min.css || {
+            echo "::error::vendor/tailwind.min.css is stale. Run 'npm run build:css' and commit the result."
+            exit 1
+          }
+
       - name: Run Unit Tests with Coverage
         run: npm run test:coverage
 
@@ -44,10 +52,40 @@ jobs:
           name: coverage-summary
           path: coverage/coverage-summary.json
 
+  e2e:
+    name: Run End-to-End Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright Tests
+        run: npm run test:e2e
+
+      - name: Upload Playwright Report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 14
+
   deploy:
     name: Auto-update & Deploy to Pages
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, e2e]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     environment:
       name: github-pages
@@ -81,7 +119,7 @@ jobs:
               cp "$f" dist/
             fi
           done
-          cp vendor/pouchdb.min.js dist/vendor/
+          cp vendor/pouchdb.min.js vendor/tailwind.min.css dist/vendor/
 
       - name: Setup Pages
         uses: actions/configure-pages@v4

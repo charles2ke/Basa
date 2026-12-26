@@ -521,6 +521,63 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(document.getElementById('sos-local-number').getAttribute('href')).toBe('tel:112');
   });
 
+  test('escapeHtml neutralises markup characters', () => {
+    require('../../app.js');
+
+    expect(window.escapeHtml(`<img src=x onerror="a('b')">&`))
+      .toBe('&lt;img src=x onerror=&quot;a(&#39;b&#39;)&quot;&gt;&amp;');
+    expect(window.escapeHtml(null)).toBe('');
+    expect(window.escapeHtml(undefined)).toBe('');
+    expect(window.escapeHtml(42)).toBe('42');
+  });
+
+  test('records imported from a backup are rendered as text, never as markup', () => {
+    require('../../app.js');
+
+    const payload = '<img src=x onerror="window.__pwned=true">';
+    const restored = window.applyBackup({
+      app: 'basa',
+      version: 1,
+      data: {
+        routines: [{ id: '1);window.__pwned=true;(', name: payload, time: '08:00', category: 'medication', dosage: payload, completed: true, completedTime: payload }],
+        vitals: [{ date: payload, systolic: payload, diastolic: 80, pulse: 70, glucose: 90, temp: 36.6 }],
+        careEvents: [{ id: 1, name: payload, assignee: payload, date: payload, category: payload }],
+        careNotes: [{ id: 1, author: payload, timestamp: '2026-08-26T10:15:00.000Z', text: payload }],
+        vaultDocs: [{ id: 1, title: payload, category: payload, size: payload, date: payload }],
+        geofence: { logs: [{ time: payload, event: payload }] }
+      }
+    });
+    expect(restored).toBe(true);
+
+    const containers = [
+      'overview-routine-list', 'scheduler-items-container', 'scheduler-history-log',
+      'vitals-history-tbody', 'careteam-calendar-container', 'careteam-notes-list',
+      'vault-grid', 'geofence-alert-log', 'overview-log-timeline'
+    ];
+    containers.forEach(id => {
+      const el = document.getElementById(id);
+      expect(el.querySelector('img')).toBeNull();
+      expect(el.textContent).toContain(payload);
+    });
+
+    // A hostile id must stay a string argument instead of breaking out of the onclick handler
+    const undoBtn = document.querySelector('#scheduler-items-container button');
+    expect(undoBtn.getAttribute('onclick')).toBe('toggleRoutineComplete("1);window.__pwned=true;(")');
+    expect(window.__pwned).toBeUndefined();
+  });
+
+  test('numeric routine ids still toggle through the inline handler', () => {
+    require('../../app.js');
+
+    const routine = window.state.routines[0];
+    expect(routine).toBeDefined();
+    const before = routine.completed;
+    const btn = document.querySelector('#scheduler-items-container button');
+    expect(btn.getAttribute('onclick')).toBe(`toggleRoutineComplete(${routine.id})`);
+    window.toggleRoutineComplete(routine.id);
+    expect(window.state.routines[0].completed).toBe(!before);
+  });
+
   test('Wellness memory game focus puzzles matching and victory logic', () => {    jest.useFakeTimers();
     require('../../app.js');
 

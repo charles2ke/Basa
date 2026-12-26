@@ -3,6 +3,22 @@
 // The ambient IoT telemetry can only ever be in one of these modes
 const IOT_MODES = ['normal', 'anomaly'];
 
+// Escape a value before interpolating it into an innerHTML template. Records can
+// come from form input or an imported backup file, so they must never be parsed as markup.
+function escapeHtml(value) {
+    return String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+// Serialise an id as a JS literal that is safe inside an inline onclick="..." attribute
+function jsArg(value) {
+    return escapeHtml(JSON.stringify(value === undefined ? null : value));
+}
+
 // Main State Object
 let state = {
     viewMode: 'child', // 'child' or 'parent'
@@ -2634,7 +2650,7 @@ function updateUI() {
         item.className = "flex items-center justify-between p-2.5 bg-gray-50 rounded-lg border border-gray-100 text-xs";
         item.innerHTML = `
             <div class="flex items-center space-x-2">
-                <span class="${r.completed ? 'text-green-600 line-through font-semibold' : 'text-gray-700'}">${r.time} - ${r.name}</span>
+                <span class="${r.completed ? 'text-green-600 line-through font-semibold' : 'text-gray-700'}">${escapeHtml(r.time)} - ${escapeHtml(r.name)}</span>
             </div>
             <span class="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${r.completed ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}">
                 ${r.completed ? 'Done' : 'Pending'}
@@ -2655,17 +2671,17 @@ function updateUI() {
         item.innerHTML = `
             <div class="space-y-1">
                 <div class="flex items-center space-x-2">
-                    <span class="text-sm font-semibold ${r.completed ? 'text-green-900 line-through' : 'text-gray-900'}">${categoryEmoji} ${r.name}</span>
-                    <span class="text-xs bg-indigo-50 text-indigo-600 font-bold px-2 py-0.5 rounded-full">${r.time}</span>
+                    <span class="text-sm font-semibold ${r.completed ? 'text-green-900 line-through' : 'text-gray-900'}">${categoryEmoji} ${escapeHtml(r.name)}</span>
+                    <span class="text-xs bg-indigo-50 text-indigo-600 font-bold px-2 py-0.5 rounded-full">${escapeHtml(r.time)}</span>
                 </div>
-                <p class="text-xs text-gray-500">${r.dosage}</p>
+                <p class="text-xs text-gray-500">${escapeHtml(r.dosage)}</p>
             </div>
             <div class="mt-3 sm:mt-0 flex items-center space-x-3 justify-end">
                 ${r.completed ? `
-                    <span class="text-xs font-semibold text-green-700">✓ Taken at ${r.completedTime}</span>
-                    <button onclick="toggleRoutineComplete(${r.id})" class="text-xs text-gray-400 hover:text-gray-600 underline">Undo</button>
+                    <span class="text-xs font-semibold text-green-700">✓ Taken at ${escapeHtml(r.completedTime)}</span>
+                    <button onclick="toggleRoutineComplete(${jsArg(r.id)})" class="text-xs text-gray-400 hover:text-gray-600 underline">Undo</button>
                 ` : `
-                    <button onclick="toggleRoutineComplete(${r.id})" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition">
+                    <button onclick="toggleRoutineComplete(${jsArg(r.id)})" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition">
                         Mark Taken
                     </button>
                 `}
@@ -2685,8 +2701,8 @@ function updateUI() {
             const row = document.createElement('div');
             row.className = "flex items-center justify-between p-2 bg-gray-50 rounded border border-gray-100 text-xs";
             row.innerHTML = `
-                <span class="text-gray-700">Task "${r.name}" confirmed taken</span>
-                <span class="font-mono text-gray-400 text-[10px]">${r.completedTime}</span>
+                <span class="text-gray-700">Task "${escapeHtml(r.name)}" confirmed taken</span>
+                <span class="font-mono text-gray-400 text-[10px]">${escapeHtml(r.completedTime)}</span>
             `;
             checkinLog.appendChild(row);
         });
@@ -2703,11 +2719,11 @@ function updateUI() {
             const tr = document.createElement('tr');
             tr.className = "hover:bg-gray-50 border-b border-gray-100";
             tr.innerHTML = `
-                <td class="py-3 font-semibold text-gray-800">${v.date}</td>
-                <td class="py-3">${v.systolic}/${v.diastolic} <span class="text-xs text-gray-400">mmHg</span></td>
-                <td class="py-3">${v.pulse} <span class="text-xs text-gray-400">bpm</span></td>
-                <td class="py-3">${v.glucose} <span class="text-xs text-gray-400">mg/dL</span></td>
-                <td class="py-3">${v.temp} <span class="text-xs text-gray-400">°C</span></td>
+                <td class="py-3 font-semibold text-gray-800">${escapeHtml(v.date)}</td>
+                <td class="py-3">${escapeHtml(v.systolic)}/${escapeHtml(v.diastolic)} <span class="text-xs text-gray-400">mmHg</span></td>
+                <td class="py-3">${escapeHtml(v.pulse)} <span class="text-xs text-gray-400">bpm</span></td>
+                <td class="py-3">${escapeHtml(v.glucose)} <span class="text-xs text-gray-400">mg/dL</span></td>
+                <td class="py-3">${escapeHtml(v.temp)} <span class="text-xs text-gray-400">°C</span></td>
                 <td class="py-3">
                     <button onclick="deleteVital(${index})" class="text-xs text-red-500 hover:text-red-700 hover:underline">Delete</button>
                 </td>
@@ -2739,12 +2755,12 @@ function updateUI() {
 
             item.innerHTML = `
                 <div class="space-y-0.5">
-                    <p class="font-bold text-gray-800">${ev.name}</p>
-                    <p class="text-gray-400">Assigned: <span class="font-semibold text-gray-600">${ev.assignee}</span></p>
+                    <p class="font-bold text-gray-800">${escapeHtml(ev.name)}</p>
+                    <p class="text-gray-400">Assigned: <span class="font-semibold text-gray-600">${escapeHtml(ev.assignee)}</span></p>
                 </div>
                 <div class="text-right">
-                    <span class="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${catBadge} block mb-1">${ev.category}</span>
-                    <span class="font-mono text-gray-500 text-[10px] block">${ev.date}</span>
+                    <span class="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider ${catBadge} block mb-1">${escapeHtml(ev.category)}</span>
+                    <span class="font-mono text-gray-500 text-[10px] block">${escapeHtml(ev.date)}</span>
                 </div>
             `;
             calendarContainer.appendChild(item);
@@ -2767,10 +2783,10 @@ function updateUI() {
 
             item.innerHTML = `
                 <div class="flex justify-between items-center text-xs">
-                    <span class="font-bold text-indigo-700">${n.author}</span>
-                    <span class="font-mono text-gray-400 text-[10px]">${dateStr}</span>
+                    <span class="font-bold text-indigo-700">${escapeHtml(n.author)}</span>
+                    <span class="font-mono text-gray-400 text-[10px]">${escapeHtml(dateStr)}</span>
                 </div>
-                <p class="text-xs text-gray-700 leading-relaxed">${n.text}</p>
+                <p class="text-xs text-gray-700 leading-relaxed">${escapeHtml(n.text)}</p>
             `;
             notesList.appendChild(item);
         });
@@ -2798,13 +2814,13 @@ function updateUI() {
                 <div class="space-y-1">
                     <div class="flex items-center space-x-1.5 text-xs text-indigo-600 font-bold uppercase tracking-wider">
                         <span>${emoji}</span>
-                        <span>${d.category}</span>
+                        <span>${escapeHtml(d.category)}</span>
                     </div>
-                    <h4 class="font-bold text-gray-800 text-sm line-clamp-2">${d.title}</h4>
+                    <h4 class="font-bold text-gray-800 text-sm line-clamp-2">${escapeHtml(d.title)}</h4>
                 </div>
                 <div class="flex justify-between items-center text-[10px] text-gray-400 pt-2 border-t border-gray-100">
-                    <span>${d.size}</span>
-                    <span>${d.date}</span>
+                    <span>${escapeHtml(d.size)}</span>
+                    <span>${escapeHtml(d.date)}</span>
                 </div>
             `;
             
@@ -2850,8 +2866,8 @@ function updateUI() {
         const row = document.createElement('div');
         row.className = "flex justify-between border-b border-gray-50 pb-1 text-[11px] leading-tight";
         row.innerHTML = `
-            <span class="text-gray-700">${l.event}</span>
-            <span class="font-mono text-gray-400">${l.time}</span>
+            <span class="text-gray-700">${escapeHtml(l.event)}</span>
+            <span class="font-mono text-gray-400">${escapeHtml(l.time)}</span>
         `;
         geoLog.appendChild(row);
     });
@@ -2915,8 +2931,8 @@ function updateUI() {
             row.innerHTML = `
                 <span class="w-2 h-2 rounded-full ${colorDot} mt-1.5 shrink-0"></span>
                 <div class="flex-grow flex justify-between items-start">
-                    <span class="text-gray-700">${ev.text}</span>
-                    <span class="font-mono text-[9px] text-gray-400 shrink-0 ml-4">${ev.time}</span>
+                    <span class="text-gray-700">${escapeHtml(ev.text)}</span>
+                    <span class="font-mono text-[9px] text-gray-400 shrink-0 ml-4">${escapeHtml(ev.time)}</span>
                 </div>
             `;
             timeline.appendChild(row);
@@ -2948,6 +2964,7 @@ init();
 // Expose functions globally for dynamic HTML event handlers and testing
 if (typeof window !== 'undefined') {
     window.state = state;
+    window.escapeHtml = escapeHtml;
     window.switchTab = switchTab;
     window.setViewMode = setViewMode;
     window.triggerEmergency = triggerEmergency;

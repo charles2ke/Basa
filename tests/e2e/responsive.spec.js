@@ -26,11 +26,11 @@ const VIEWPORTS = [
 ];
 
 /**
- * Tailwind is loaded from a CDN. Environments without outbound network access
- * render the page unstyled, in which case layout assertions are meaningless.
+ * Tailwind is precompiled into vendor/tailwind.min.css, so the layout must be
+ * styled even without outbound network access.
  */
 async function isTailwindLoaded(page) {
-  return page.evaluate(() => typeof window.tailwind !== "undefined");
+  return page.evaluate(() => getComputedStyle(document.body).display === "flex");
 }
 
 async function hasHorizontalOverflow(page) {
@@ -45,7 +45,7 @@ test.describe("basa - Responsive layout", () => {
     test(`No horizontal overflow on ${viewport.name} viewport`, async ({ page }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await page.goto("/");
-      test.skip(!(await isTailwindLoaded(page)), "Tailwind CDN unavailable in this environment");
+      expect(await isTailwindLoaded(page), "compiled Tailwind stylesheet applied").toBe(true);
 
       for (const tab of TABS) {
         await openTab(page, tab);

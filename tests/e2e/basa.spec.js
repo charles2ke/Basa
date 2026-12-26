@@ -84,8 +84,9 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
     // Navigate back to scheduler and mark the first routine completed
     await openTab(page, "scheduler");
     
-    // Click "Mark Taken" on first routine
-    const markTakenBtn = page.locator("text=Mark Taken").first();
+    // Click "Mark Taken" on first routine. Scope to the scheduler list: once a seeded
+    // routine is overdue the (hidden) overview reminders list also has "Mark Taken" buttons.
+    const markTakenBtn = page.locator("#scheduler-items-container button", { hasText: "Mark Taken" }).first();
     await markTakenBtn.click();
 
     // Check that success check is shown
@@ -100,6 +101,8 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
   });
 
   test("SOS panic protocols trigger flashing critical alerts & resolve safely", async ({ page }) => {
+    // The header SOS button bounces; reduced motion (honoured by styles.css) keeps it stable to click
+    await page.emulateMedia({ reducedMotion: "reduce" });
     // Click the Header SOS button
     await page.click("#btn-quick-sos");
 
@@ -523,7 +526,9 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
 
     // Marking it taken clears the reminder
     await openTab(page, "overview");
-    await page.locator("#overview-reminders-list button", { hasText: "Mark Taken" }).first().click();
+    // Target this routine's own row: seeded routines may also be overdue and sort ahead of it
+    await page.locator("#overview-reminders-list > div", { hasText: "Overdue E2E Pill" })
+      .getByRole("button", { name: "Mark Taken" }).click();
     await expect(page.locator("#overview-reminders-list")).not.toContainText("Overdue E2E Pill");
   });
 
@@ -564,4 +569,28 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
     await expect(page.locator("#careteam-notes-list")).toContainText("Backup roundtrip note");
   });
 
+});
+
+test.describe("basa - Production hardening", () => {
+  test("Loads only first-party assets without console errors or CSP violations", async ({ page }) => {
+    const errors = [];
+    const externalRequests = [];
+    page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (["http:", "https:"].includes(url.protocol) && url.host !== "localhost:8080") externalRequests.push(url.host);
+    });
+    await page.route("https://ipapi.co/**", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ country_code: "NP", city: "Kathmandu", country_name: "Nepal" }) })
+    );
+
+    await page.goto("/");
+    await expect(page.locator("#emergency-location")).toContainText("Nepal");
+
+    expect(await page.evaluate(() => typeof window.tailwind)).toBe("undefined");
+    expect(await page.evaluate(() => getComputedStyle(document.body).display)).toBe("flex");
+    expect([...new Set(externalRequests)]).toEqual(["ipapi.co"]);
+    expect(errors).toEqual([]);
+  });
 });
