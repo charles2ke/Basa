@@ -1330,6 +1330,34 @@ describe('Basa Dashboard Unit Tests', () => {
     delete window.BasaDB;
   });
 
+  test('background syncs keep an open setup form and a profile being added', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the startup sync finish
+
+    window.switchTab('setup-parent');
+    window.startNewParentProfile();
+    const addingIndex = window.state.activeParentIndex;
+    expect(addingIndex).toBe(window.state.parentProfiles.length);
+    document.getElementById('parent-name').value = 'Half typed';
+
+    const notes = [{ id: 99, author: 'Emma', text: 'From the other device', time: '2026-01-01T00:00:00.000Z' }];
+    window.localStorage.setItem('basa_careNotes', JSON.stringify(notes));
+    window.BasaDB.sync.mockImplementation(() => Promise.resolve({ careNotes: notes }));
+    await expect(window.syncWithServer()).resolves.toBe(true);
+
+    expect(window.state.careNotes[0].text).toBe('From the other device');
+    expect(window.state.activeParentIndex).toBe(addingIndex);
+    expect(document.getElementById('parent-name').value).toBe('Half typed');
+
+    // The skipped redraw happens the next time a setup tab is opened
+    window.switchTab('overview');
+    window.switchTab('setup-parent');
+    expect(document.getElementById('parent-name').value).toBe('');
+
+    delete window.BasaDB;
+  });
+
   test('the server sync section stays hidden on static hosting', () => {
     require('../../app.js');
     expect(document.getElementById('server-sync').classList.contains('hidden')).toBe(true);

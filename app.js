@@ -448,7 +448,7 @@ function syncWithServer() {
     return BasaDB.sync().then((changed) => {
         renderServerSyncStatus();
         if (!changed || Object.keys(changed).length === 0) return false;
-        applyStoredState();
+        applyStoredState({ background: true });
         return true;
     });
 }
@@ -525,15 +525,35 @@ function clearApiToken() {
     return true;
 }
 
-// Re-render every view from the freshly merged storage mirror
-function applyStoredState() {
+// Set when a background sync skipped redrawing the setup forms
+let setupFormsStale = false;
+
+function isSetupTab(tabId) {
+    return tabId === 'setup-parent' || tabId === 'setup-child';
+}
+
+// Re-render every view from the freshly merged storage mirror. Background syncs
+// keep the profile being edited (or added) and leave an open setup form alone.
+function applyStoredState(options) {
+    const background = !!(options && options.background);
+    const editing = { parent: state.activeParentIndex, child: state.activeChildIndex };
     loadStateFromStorage();
+    if (background) {
+        state.activeParentIndex = editing.parent;
+        state.activeChildIndex = editing.child;
+        syncActiveProfiles();
+    }
     setViewMode(state.viewMode);
     const slider = document.getElementById('geofence-radius-slider');
     slider.value = state.geofence.radius;
     document.getElementById('geofence-radius-val').textContent = `${state.geofence.radius} meters`;
     checkGeofenceStatus(false);
-    renderSetupForms();
+    if (background && isSetupTab(state.activeTab)) {
+        setupFormsStale = true;
+    } else {
+        setupFormsStale = false;
+        renderSetupForms();
+    }
     renderEmergencyNumbers();
     updateUI();
 }
@@ -585,6 +605,10 @@ function switchTab(tabId) {
     });
 
     // Special renders when switching to specific tabs
+    if (isSetupTab(tabId) && setupFormsStale) {
+        setupFormsStale = false;
+        renderSetupForms();
+    }
     if (tabId === 'vitals') {
         renderVitalsChart('bp');
     }
