@@ -48,7 +48,8 @@ IP-based country lookup used to show the correct local emergency numbers (see [P
 
 ## Quick Start
 
-No build step is required - the app is plain HTML, CSS and JavaScript.
+No build step is required to run the app - it is plain HTML, CSS and JavaScript, and the Tailwind
+utilities are precompiled into `vendor/tailwind.min.css` (no CDN at runtime).
 
 ```bash
 git clone https://github.com/charles2ke/basa.git
@@ -61,8 +62,12 @@ Then open <http://localhost:8080> in a modern browser (Chrome, Edge, Firefox or 
 Opening `index.html` directly from disk also works, although the offline PouchDB store is more
 reliable when the page is served over `http://`.
 
-**Requirements:** Node.js 20+ is only needed for `npm run serve` and the test suites; the app
-itself needs nothing but a browser.
+**Requirements:** Node.js 20+ is only needed for `npm run serve`, `npm run build:css` and the test
+suites; the app itself needs nothing but a browser.
+
+**Changing styles:** after adding or changing Tailwind utility classes in `index.html`, `app.js` or
+`i18n.js`, run `npm run build:css` and commit the regenerated `vendor/tailwind.min.css`. CI fails if
+it is out of date.
 
 ## Everyday Use
 
@@ -120,6 +125,8 @@ blocking pop-up dialog.
 | `db.js` | `BasaDB` persistence wrapper (PouchDB + `localStorage` mirror). |
 | `i18n.js` | English / Hindi / Bengali dictionaries keyed by the English phrase. |
 | `styles.css` | Custom styles on top of Tailwind: drawer, toasts, dark mode, parent view. |
+| `vendor/` | Self-hosted third-party assets: PouchDB and the compiled `tailwind.min.css`. |
+| `tailwind.config.js`, `tailwind.input.css` | Source for `npm run build:css`. |
 | `tests/unit` | Jest + JSDOM unit tests for `app.js` and `db.js`. |
 | `tests/e2e` | Playwright end-to-end and responsive layout tests. |
 | `scripts/update-readme.js` | CI helper that refreshes the badges and metrics above. |
@@ -130,11 +137,13 @@ blocking pop-up dialog.
 npm test             # Jest unit tests (JSDOM)
 npm run test:coverage  # unit tests with a coverage report in coverage/
 npm run test:e2e     # Playwright end-to-end tests (starts the dev server automatically)
+npm run build:css    # regenerate vendor/tailwind.min.css after changing Tailwind classes
 ```
 
 Playwright browsers are installed once with `npx playwright install --with-deps chromium`.
-The GitHub Actions pipeline runs the unit tests with coverage, deploys to GitHub Pages and
-rewrites the badge sections of this file.
+The GitHub Actions pipeline checks that the compiled CSS is current, runs the unit tests with
+coverage and the Playwright suite, and only then deploys to GitHub Pages and rewrites the badge
+sections of this file. Coverage output in `coverage/` is generated locally and is not committed.
 
 ## Data Storage
 State is persisted through `db.js`, a thin wrapper around PouchDB (Apache-2.0, vendored in `vendor/pouchdb.min.js`). Each collection - routines, vitals, care events, notes, vault documents, geofence settings, parent/child profile lists and the detected emergency location - is stored as its own document. A synchronous `localStorage` mirror keeps the first paint instant and acts as a fallback when IndexedDB is unavailable; per-key write timestamps prevent an older database document from overwriting a newer local write.
@@ -144,6 +153,10 @@ State is persisted through `db.js`, a thin wrapper around PouchDB (Apache-2.0, v
 Basa has no backend. Records live in the browser's IndexedDB (with a `localStorage` mirror) and
 are only shared when *you* export a backup file. The only outbound request is an IP-based country
 lookup used to show the correct local emergency numbers, and that can be overridden manually.
+
+A Content-Security-Policy in `index.html` allows only same-origin scripts and styles and restricts
+network access to that lookup (`https://ipapi.co`). Text from forms and imported backup files is
+HTML-escaped before it is rendered, so a crafted backup cannot inject markup or scripts.
 
 ## Screenshots
 
