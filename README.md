@@ -7,6 +7,10 @@ device. Open `index.html` (or the live demo) and everything - routines, vitals, 
 records and profiles - is stored locally in the browser. The only exception is an outbound
 IP-based country lookup used to show the correct local emergency numbers (see [Privacy](#privacy)).
 
+**Prototype only:** Do not rely on Basa for medical decisions, monitoring, emergencies, or storing
+sensitive health information. Wearable readings, alerts, and sensor data are simulated. The vault
+stores record titles and categories only, not selected files; local data and backups are not encrypted.
+
 ## Contents
 
 - [Live Demo](#live-demo)
@@ -54,7 +58,7 @@ utilities are precompiled into `vendor/tailwind.min.css` (no CDN at runtime).
 ```bash
 git clone https://github.com/charles2ke/basa.git
 cd basa
-npm install          # only needed for the test tooling
+npm ci               # only needed for the test tooling
 npm run serve        # serves the app on http://localhost:8080
 ```
 
@@ -62,7 +66,7 @@ Then open <http://localhost:8080> in a modern browser (Chrome, Edge, Firefox or 
 Opening `index.html` directly from disk also works, although the offline PouchDB store is more
 reliable when the page is served over `http://`.
 
-**Requirements:** Node.js 20+ is only needed for `npm run serve`, `npm run build:css` and the test
+**Requirements:** Node.js 24 is used in CI and is only needed for `npm run serve`, `npm run build:css` and the test
 suites; the app itself needs nothing but a browser.
 
 **Changing styles:** after adding or changing Tailwind utility classes in `index.html`, `app.js` or
@@ -76,7 +80,7 @@ it is out of date.
    between.
 2. **Add routines and medication** on the *Medication & Routines* tab; overdue or imminent items
    surface at the top of the dashboard and in the amber header badge.
-3. **Log vitals** manually or connect Google Fit, Garmin or Whoop and press **Sync Now**.
+3. **Log vitals** manually. The wearable controls generate simulated readings, not real device data.
 4. **Switch to Parent View** (header toggle) for the larger, elderly-friendly layout.
 5. **Export a backup** from the drawer before switching devices or clearing browser data.
 
@@ -100,10 +104,10 @@ blocking pop-up dialog.
 - **Smart Ambient Telemetry**: Real-time monitoring of motion sensors, temperature, and environmental status.
 - **Geofencing & Alerts**: Safe boundaries visual tracking with automated alerts.
 - **Elder Care Circle**: Collaborative platform for scheduling appointments, routines tracking, and caregiver logs sharing.
-- **Wearable Sync**: Connect Google Fit, Garmin or Whoop from the Vitals tab and pull the latest readings on demand with the manual **Sync Now** button.
+- **Wearable Sync simulation**: The Vitals tab generates random demo readings; it does not connect to Google Fit, Garmin or Whoop.
 - **Medication Reminders**: The dashboard overview lists every pending routine that is overdue or due within the next hour, and an amber counter in the header links straight to the daily schedule.
 - **Backup & Restore**: Export every on-device record to a timestamped JSON file from the hamburger menu, and import it again on another browser or device.
-- **Medical Vault**: Securely encrypted health report logs and prescription storage.
+- **Medical Vault demo**: Stores record titles and categories locally; selected files are not stored and data is not encrypted.
 - **Wellness Games**: Brain-training matching games for cognitive engagement.
 - **Hamburger Navigation**: The main navigation lives in an off-canvas drawer opened from the header hamburger button on every screen size.
 - **Setup Pages**: Dedicated Parent Setup and Child/Caregiver Setup pages for profiles, contacts and alert preferences.
@@ -145,13 +149,29 @@ The GitHub Actions pipeline checks that the compiled CSS is current, runs the un
 coverage and the Playwright suite, and only then deploys to GitHub Pages and rewrites the badge
 sections of this file. Coverage output in `coverage/` is generated locally and is not committed.
 
+## Production readiness
+
+This prototype is **not production or enterprise ready**. Current status:
+
+| Checklist | Status |
+| :--- | :--- |
+| Dependencies and vulnerabilities | Direct development dependencies are pinned and locked; Dependabot checks npm and Actions weekly. Tailwind 3 remains because version 4 requires a migration. Full `npm audit` reports high-severity issues in the test-only `parse5` chain; `npm audit --omit=dev` checks production dependencies. Reassess upstream fixes before release. Vendored PouchDB requires a manual version check. |
+| CI and tests | PR CI checks JavaScript syntax, CSS freshness, unit coverage and Playwright; syntax checking is not a full lint. CI results and branch protection must be verified in GitHub. |
+| Secrets and security | No app credentials are required. The app has no authentication, authorization, encrypted storage, or access isolation; don't use real sensitive data. CI uses the GitHub-provided token. History-wide secret scanning, dependency alerts, code scanning and repository settings require owner verification. See [SECURITY.md](SECURITY.md). |
+| Observability | Server logs, metrics, health checks and centralized error tracking are not applicable to this static-only checkout. Browser errors are not centrally collected. |
+| Configuration and environments | No runtime environment variables or backend environments exist. GitHub Pages serves the files copied by CI; use separate hosting origins for staging and production, and verify deployment protections in GitHub. |
+| Documentation and release | Setup, architecture and deployment are described here; contribution and security policies are linked below. `package-lock.json` and `npm ci` lock the toolchain, but Node and the deployment environment must also be controlled for reproducible builds. No formal changelog or release automation exists yet. |
+| Reliability | Server timeouts and graceful shutdown are not applicable. The browser IP lookup depends on a third party; no load test, retry policy or availability guarantee has been established. |
+
+Contributions: [CONTRIBUTING.md](CONTRIBUTING.md). License: [GPL-3.0](LICENSE).
+
 ## Data Storage
 State is persisted through `db.js`, a thin wrapper around PouchDB (Apache-2.0, vendored in `vendor/pouchdb.min.js`). Each collection - routines, vitals, care events, notes, vault documents, geofence settings, parent/child profile lists and the detected emergency location - is stored as its own document. A synchronous `localStorage` mirror keeps the first paint instant and acts as a fallback when IndexedDB is unavailable; per-key write timestamps prevent an older database document from overwriting a newer local write.
 
 ## Privacy
 
-Basa has no backend. Records live in the browser's IndexedDB (with a `localStorage` mirror) and
-are only shared when *you* export a backup file. The only outbound request is an IP-based country
+Basa has no backend. Record details live unencrypted in the browser's IndexedDB (with a
+`localStorage` mirror) and are only shared when *you* export an unencrypted backup file. The only outbound request is an IP-based country
 lookup used to show the correct local emergency numbers, and that can be overridden manually.
 
 A Content-Security-Policy in `index.html` allows only same-origin scripts and styles and restricts
@@ -171,7 +191,7 @@ Daily medication and routine checklists with completion progress bars.
 ![Scheduler](docs/screenshots/scheduler.png)
 
 ### Vitals Tracker
-Blood pressure, pulse, glucose, and temperature logging with SVG trend charts and a historic readings table. Google Fit, Garmin and Whoop can be connected from the same tab; each connected platform contributes the metrics its devices measure and **Sync Now** merges them into today's reading.
+Blood pressure, pulse, glucose, and temperature logging with SVG trend charts and a historic readings table. The wearable controls are simulations and **Sync Now** can overwrite today's readings with random values.
 
 ![Vitals trends](docs/screenshots/vitals.png)
 
