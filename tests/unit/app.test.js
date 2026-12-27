@@ -1330,6 +1330,45 @@ describe('Basa Dashboard Unit Tests', () => {
     delete window.BasaDB;
   });
 
+  test('hydration and background sync apply theme and language preferences', async () => {
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const preferences = { theme: 'dark', language: 'hi' };
+    window.BasaDB.hydrate.mockImplementation(() => {
+      Object.entries(preferences).forEach(([key, value]) => {
+        window.localStorage.setItem(`basa_${key}`, JSON.stringify(value));
+      });
+      return Promise.resolve(preferences);
+    });
+    await expect(window.hydrateFromDatabase()).resolves.toBe(true);
+
+    const overviewTab = document.querySelector("button[data-tab='overview'] span");
+    const toggle = document.getElementById('btn-theme-toggle');
+    expect(document.body.classList.contains('dark-mode')).toBe(true);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById('language-select').value).toBe('hi');
+    expect(document.documentElement.lang).toBe('hi');
+    expect(overviewTab.textContent).toBe('डैशबोर्ड अवलोकन');
+
+    window.localStorage.setItem('basa_theme', JSON.stringify('light'));
+    window.localStorage.setItem('basa_language', JSON.stringify('en'));
+    window.BasaDB.sync.mockResolvedValue({ theme: 'light', language: 'en' });
+    await expect(window.syncWithServer()).resolves.toBe(true);
+
+    expect(document.body.classList.contains('dark-mode')).toBe(false);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(document.getElementById('language-select').value).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(overviewTab.textContent).toBe('Dashboard Overview');
+
+    delete window.BasaDB;
+  });
+
   test('background syncs keep an open setup form and a profile being added', async () => {
     window.BasaDB = remoteOnlyBasaDB();
     require('../../app.js');

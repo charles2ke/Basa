@@ -562,6 +562,8 @@ function applyStoredState(options) {
     }
     renderEmergencyNumbers();
     updateUI();
+    applyTheme(state.theme);
+    setLanguage(state.language);
 }
 
 // Persist the current state into the NoSQL database (with synchronous mirror)
