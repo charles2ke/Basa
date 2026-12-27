@@ -151,20 +151,31 @@ build and `npm run serve` stay fully offline and never contact a server.
 
 **How sync works:** every collection (routines, vitals, care notes, ...) is one document with an
 `updatedAt` timestamp. Writes still land in PouchDB and the `localStorage` mirror first. When the
-page loads, `db.js` pulls the server copy: on a browser's first sync the server copy wins, after that
-the newest `updatedAt` wins in both directions and local changes made offline are pushed back. Writes
-are only pushed after that merge, and unchanged values are not re-sent. Sync does not need PouchDB
+page loads, `db.js` pulls the server copy when the token is not locked: on a browser's first sync
+the server copy wins, after that the newest `updatedAt` wins in both directions and local changes
+made offline are pushed back. Writes are only pushed after that merge, and unchanged values are not
+re-sent. Sync does not need PouchDB
 (browsers without IndexedDB sync through the `localStorage` mirror), and after startup the app pulls
 again every 60 seconds while the tab is visible, when the tab regains focus and when the browser comes
 back online; views are only re-rendered when the server copy actually changed.
 
 **Authentication:** when `BASA_API_TOKEN` is set, every `/api/v1` request must send it in the
 `Authorization` header. In the browser, open the menu and enter it under **Server Sync** (this
-section only appears when the app is served by the API). The token is kept in this browser's
-`localStorage`, is never shown again, and can be removed with **Clear Token**; the status line below
-it shows whether the last sync succeeded, the server rejected the token, or the server was
-unreachable. Serve the app over HTTPS (for example behind a reverse proxy) whenever it is reachable
-from other machines.
+section only appears when the app is served by the API). Enter the token and a user-chosen
+strong, unique passphrase, then select **Save Token**. The token is encrypted in this browser's
+`localStorage`; the passphrase is not stored. Encryption requires browser Web Crypto in a secure
+context (HTTPS or localhost) and available browser storage. On each reload, enter the passphrase and select
+**Unlock Token** before syncing. **Clear Token** removes it from this device. The status line
+reports whether the token is locked or the last sync succeeded or failed.
+
+When storage permits, an older plaintext token is removed at load and, when browser crypto is
+available, retained in memory only for the current session; enter it again with a passphrase to
+save it encrypted.
+Weak passphrases leave the encrypted token vulnerable to offline guessing by someone who obtains
+the stored data. Encryption does not protect against malicious same-origin JavaScript, which can
+capture the passphrase or access the token while unlocked. A lost passphrase cannot be recovered:
+clear the stored token and save it again with a new passphrase. Serve the app over HTTPS (for
+example behind a reverse proxy) whenever it is reachable from other machines.
 
 | Endpoint | Description |
 | :--- | :--- |

@@ -16,6 +16,54 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
     await page.goto("/");
   });
 
+  test("encrypted server token requires unlocking after reload", async ({ page }) => {
+    const token = "browser-test-token";
+    const passphrase = "browser-test-passphrase";
+    const authorizations = [];
+    await page.route("**/api/v1/**", async route => {
+      authorizations.push(route.request().headers().authorization || "");
+      await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    });
+    await page.route("**/", async route => {
+      if (!route.request().isNavigationRequest()) return route.continue();
+      const response = await route.fetch();
+      const html = (await response.text()).replace("<head>", '<head><meta name="basa-api" content="/api/v1">');
+      await route.fulfill({ response, body: html });
+    });
+    await page.reload();
+    await page.click("#btn-hamburger");
+    await page.fill("#api-token-input", token);
+    await page.fill("#api-token-passphrase", passphrase);
+    await page.click("#btn-save-api-token");
+    await expect(page.locator("#btn-clear-api-token")).toBeEnabled();
+    await expect(page.locator("#btn-save-api-token")).toBeEnabled();
+    await expect(page.locator("#toast-container")).toContainText("API token saved. Synced with the Basa server.");
+    await expect(page.locator("#server-sync-status")).toHaveText("Synced with the Basa server.");
+    await expect(page.locator("#api-token-passphrase")).toHaveValue("");
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("basa__apiTokenEncrypted"))).not.toBeNull();
+    const storage = await page.evaluate(() => JSON.stringify(localStorage));
+    expect(storage).not.toContain(token);
+    expect(storage).not.toContain(passphrase);
+
+    authorizations.length = 0;
+    await page.reload();
+    await page.click("#btn-hamburger");
+    await expect(page.locator("#server-sync-status")).toHaveText("Token locked. Unlock it to sync.");
+    expect(authorizations).toHaveLength(0);
+    await page.evaluate(() => window.syncWithServer());
+    expect(authorizations).toHaveLength(0);
+    await page.fill("#api-token-passphrase", "incorrect");
+    await page.click("#btn-unlock-api-token");
+    await expect(page.locator("#toast-container")).toContainText("Could not unlock token.");
+    await expect(page.locator("#api-token-passphrase")).toHaveValue("");
+    expect(authorizations).toHaveLength(0);
+    await page.fill("#api-token-passphrase", passphrase);
+    await page.click("#btn-unlock-api-token");
+    await expect(page.locator("#server-sync-status")).toHaveText("Synced with the Basa server.");
+    expect(authorizations).toContain(["Bearer", token].join(" "));
+    await expect(page.locator("#api-token-passphrase")).toHaveValue("");
+  });
+
   test("App title and basic dashboard layout load successfully", async ({ page }) => {
     // Check main title
     await expect(page).toHaveTitle(/basa - Home & Parent Care Dashboard/);

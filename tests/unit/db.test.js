@@ -1,4 +1,16 @@
 const path = require('path');
+const { webcrypto } = require('node:crypto');
+const { TextEncoder, TextDecoder } = require('node:util');
+
+beforeEach(() => {
+  Object.defineProperty(window, 'crypto', { configurable: true, value: webcrypto });
+  window.TextEncoder = TextEncoder;
+  window.TextDecoder = TextDecoder;
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 // Minimal in-memory PouchDB stand-in so the persistence layer can be tested
 // without IndexedDB, which JSDOM does not provide.
@@ -26,6 +38,434 @@ function loadDb() {
   require(path.resolve(__dirname, '../../db.js'));
   return window.BasaDB;
 }
+
+describe('BasaDB encrypted API token', () => {
+  const storageKey = 'basa__apiTokenEncrypted';
+  const passphrase = 'user-managed unlock phrase';
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    delete window.PouchDB;
+    document.head.innerHTML = '<meta name="basa-api" content="api/v1">';
+    window.fetch = jest.fn(() => Promise.resolve({ ok: true, json: async () => ({}) }));
+  });
+
+  afterEach(() => {
+    delete window.fetch;
+    document.head.innerHTML = '';
+  });
+
+  function pauseNextKeyImport() {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let first = true;
+    Object.defineProperty(window, 'crypto', {
+      configurable: true,
+      value: {
+        getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+        subtle: {
+          importKey: (...args) => {
+            const result = webcrypto.subtle.importKey(...args);
+            if (!first) return result;
+            first = false;
+            return gate.then(() => result);
+          },
+          deriveKey: webcrypto.subtle.deriveKey.bind(webcrypto.subtle),
+          encrypt: webcrypto.subtle.encrypt.bind(webcrypto.subtle),
+          decrypt: webcrypto.subtle.decrypt.bind(webcrypto.subtle)
+        }
+      }
+    });
+    return release;
+  }
+
+  test('persists only ciphertext, uses fresh salt and IV, and locks on reload', async () => {
+    let db = loadDb();
+    const write = jest.spyOn(Storage.prototype, 'setItem');
+    const derive = jest.spyOn(webcrypto.subtle, 'deriveKey');
+    await expect(db.setApiToken('  secret-token-秘密  ', passphrase)).resolves.toBe(true);
+    const first = window.localStorage.getItem(storageKey);
+    expect(db.getApiToken()).toBe('secret-token-秘密');
+    expect(db.hasStoredApiToken()).toBe(true);
+    expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
+    expect(write.mock.calls.every(([, value]) =>
+      !value.includes('secret-token-秘密') && !value.includes(passphrase))).toBe(true);
+    expect(derive).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'PBKDF2', hash: 'SHA-256', iterations: 600000 }),
+      expect.anything(), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    );
+    await expect(db.setApiToken('secret-token-秘密', passphrase)).resolves.toBe(true);
+    const second = window.localStorage.getItem(storageKey);
+    expect(JSON.parse(second).salt).not.toEqual(JSON.parse(first).salt);
+    expect(JSON.parse(second).iv).not.toEqual(JSON.parse(first).iv);
+    expect(JSON.parse(second).ciphertext).not.toEqual(JSON.parse(first).ciphertext);
+
+    db = loadDb();
+    expect(db.hasStoredApiToken()).toBe(true);
+    expect(db.getApiToken()).toBe('');
+    await db.hydrate();
+    expect(window.fetch).not.toHaveBeenCalled();
+    await expect(db.unlockApiToken(passphrase)).resolves.toBe(true);
+    expect(db.getApiToken()).toBe('secret-token-秘密');
+    expect(window.localStorage.getItem(storageKey)).toBe(second);
+    await db.sync();
+    expect(window.fetch.mock.calls[0][1].headers.Authorization).toBe(['Bearer', 'secret-token-秘密'].join(' '));
+  });
+
+  test('wrong passphrase locks an unlocked token without changing its record', async () => {
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    const record = window.localStorage.getItem(storageKey);
+    await expect(db.unlockApiToken('wrong phrase')).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(db.hasStoredApiToken()).toBe(true);
+    expect(window.localStorage.getItem(storageKey)).toBe(record);
+    await expect(db.unlockApiToken(passphrase)).resolves.toBe(true);
+  });
+
+  test.each([
+    null, '', '{broken', 'null', '[]',
+    JSON.stringify({ version: 2, salt: [], iv: [], ciphertext: [] }),
+    JSON.stringify({ version: 1, salt: Array(16).fill(256), iv: Array(12).fill(0), ciphertext: Array(17).fill(0) }),
+    JSON.stringify({ version: 1, salt: Array(16).fill(0), iv: [0], ciphertext: Array(17).fill(0) }),
+    JSON.stringify({ version: 1, salt: Array(16).fill(0), iv: Array(12).fill(0), ciphertext: [0] })
+  ])('fails closed on absent or malformed record %s', async (record) => {
+    const db = loadDb();
+    if (record !== null) window.localStorage.setItem(storageKey, record);
+    await expect(db.unlockApiToken(passphrase)).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem(storageKey)).toBe(record);
+  });
+
+  test.each(['salt', 'iv', 'ciphertext'])('rejects authenticated record tampering: %s', async (field) => {
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    const record = JSON.parse(window.localStorage.getItem(storageKey));
+    record[field][0] ^= 1;
+    const tampered = JSON.stringify(record);
+    window.localStorage.setItem(storageKey, tampered);
+    await expect(db.unlockApiToken(passphrase)).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem(storageKey)).toBe(tampered);
+  });
+
+  test('removes legacy plaintext and retains it only for the current session', () => {
+    window.localStorage.setItem('basa__apiToken', 'legacy-secret');
+    let db = loadDb();
+    expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
+    expect(db.hasStoredApiToken()).toBe(false);
+    expect(db.getApiToken()).toBe('legacy-secret');
+    db = loadDb();
+    expect(db.getApiToken()).toBe('');
+  });
+
+  test('never substitutes a legacy token for a locked encrypted record', () => {
+    window.localStorage.setItem('basa__apiToken', 'legacy-secret');
+    window.localStorage.setItem(storageKey, '{broken');
+    const db = loadDb();
+    expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
+    expect(db.getApiToken()).toBe('');
+    expect(db.hasStoredApiToken()).toBe(true);
+  });
+
+  test.each(['throws', 'does nothing'])('legacy removal failure (%s) never unlocks the token', (failure) => {
+    window.localStorage.setItem('basa__apiToken', 'legacy-secret');
+    jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      if (failure === 'throws') throw new Error('blocked');
+    });
+    const db = loadDb();
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem('basa__apiToken')).toBe('legacy-secret');
+    expect(db.clearApiToken()).toBe(false);
+  });
+
+  test.each([undefined, '', '   ', 123])('rejects missing or invalid passphrases: %s', async (phrase) => {
+    const db = loadDb();
+    await expect(db.setApiToken('secret', phrase)).resolves.toBe(false);
+    await expect(db.unlockApiToken(phrase)).resolves.toBe(false);
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+    expect(db.getApiToken()).toBe('');
+  });
+
+  test.each([undefined, null, '', '  ', 123])('rejects invalid token values: %s', async (token) => {
+    const db = loadDb();
+    await expect(db.setApiToken(token, passphrase)).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  test('fails closed without Web Crypto and still removes legacy plaintext', async () => {
+    window.localStorage.setItem('basa__apiToken', 'legacy-secret');
+    Object.defineProperty(window, 'crypto', { configurable: true, value: undefined });
+    const db = loadDb();
+    expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
+    expect(db.getApiToken()).toBe('');
+    await expect(db.setApiToken('secret', passphrase)).resolves.toBe(false);
+    await expect(db.unlockApiToken(passphrase)).resolves.toBe(false);
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  test('storage write and removal failures preserve the saved record and lock memory', async () => {
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    const record = window.localStorage.getItem(storageKey);
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    await expect(db.setApiToken('replacement', passphrase)).resolves.toBe(false);
+    expect(window.localStorage.getItem(storageKey)).toBe(record);
+    expect(db.getApiToken()).toBe('');
+    await db.unlockApiToken(passphrase);
+    jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked'); });
+    expect(db.clearApiToken()).toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem(storageKey)).toBe(record);
+  });
+
+  test('storage read failures do not expose an unlocked token or contact the server', async () => {
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    expect(db.getApiToken()).toBe('');
+    expect(db.hasStoredApiToken()).toBe(true);
+    await expect(db.setApiToken('replacement', passphrase)).resolves.toBe(false);
+    await expect(db.unlockApiToken(passphrase)).resolves.toBe(false);
+    expect(db.clearApiToken()).toBe(false);
+    await db.hydrate();
+    expect(window.fetch).not.toHaveBeenCalled();
+  });
+
+  test('unauthenticated API usage still works when storage is unavailable and no token was saved', async () => {
+    jest.resetModules();
+    delete window.BasaDB;
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true, get() { throw new Error('blocked'); }
+    });
+    try {
+      require(path.resolve(__dirname, '../../db.js'));
+      const db = window.BasaDB;
+      await expect(db.setApiToken('secret', passphrase)).resolves.toBe(false);
+      expect(db.clearApiToken()).toBe(false);
+      expect(db.hasStoredApiToken()).toBe(false);
+      await db.hydrate();
+      expect(window.fetch).toHaveBeenCalledTimes(1);
+      expect(window.fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    } finally {
+      Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  });
+
+  test.each(['save', 'unlock'])('clear invalidates an in-flight %s', async (action) => {
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    const release = pauseNextKeyImport();
+    const pending = action === 'save' ?
+      db.setApiToken('replacement', passphrase) : db.unlockApiToken(passphrase);
+    expect(db.clearApiToken()).toBe(true);
+    release();
+    await expect(pending).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(db.hasStoredApiToken()).toBe(false);
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  test.each(['save', 'unlock'])('replacement supersedes an in-flight %s', async (action) => {
+    const db = loadDb();
+    await db.setApiToken('original', passphrase);
+    const release = pauseNextKeyImport();
+    const pending = action === 'save' ?
+      db.setApiToken('stale', passphrase) : db.unlockApiToken(passphrase);
+    await expect(db.setApiToken('newest', 'new phrase')).resolves.toBe(true);
+    const record = window.localStorage.getItem(storageKey);
+    release();
+    await expect(pending).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('newest');
+    expect(window.localStorage.getItem(storageKey)).toBe(record);
+  });
+
+  test.each(['save', 'unlock'])('external storage replacement invalidates an in-flight %s', async (action) => {
+    const db = loadDb();
+    await db.setApiToken('original', passphrase);
+    const release = pauseNextKeyImport();
+    const pending = action === 'save' ?
+      db.setApiToken('stale', passphrase) : db.unlockApiToken(passphrase);
+    window.localStorage.setItem(storageKey, '{external replacement');
+    release();
+    await expect(pending).resolves.toBe(false);
+    expect(db.getApiToken()).toBe('');
+    expect(window.localStorage.getItem(storageKey)).toBe('{external replacement');
+  });
+
+  test('a locked token blocks scheduled pushes and remote hydration, not local hydration', async () => {
+    window.PouchDB = createPouchMock({});
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    await db.hydrate();
+    window.fetch.mockClear();
+    const saved = db.set('routines', ['local']);
+    const unlocking = db.unlockApiToken('wrong phrase');
+    await saved;
+    await unlocking;
+    await expect(db.hydrate()).resolves.toEqual({ routines: ['local'] });
+    await db.set('routines', ['still local']);
+    expect(window.fetch).not.toHaveBeenCalled();
+    expect(db.get('routines', [])).toEqual(['still local']);
+  });
+
+  test('clear removes persisted tokens and prevents further authorization headers', async () => {
+    const db = loadDb();
+    await db.setApiToken('secret', passphrase);
+    expect(db.clearApiToken()).toBe(true);
+    expect(db.clearApiToken()).toBe(true);
+    expect(db.getApiToken()).toBe('');
+    expect(db.hasStoredApiToken()).toBe(false);
+    await db.sync();
+    expect(window.fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+  });
+
+  test.each(['response', 'body'])('fresh sync rejects new credentials and discards delayed old GET %s', async (delay) => {
+    const db = loadDb();
+    await db.setApiToken('old-token', passphrase);
+    let releaseOld;
+    const delayed = new Promise((resolve) => { releaseOld = resolve; });
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const oldData = { careNotes: { value: ['old account'], updatedAt: '2026-01-01T00:00:00.000Z' } };
+    window.fetch = jest.fn()
+      .mockImplementationOnce(() => {
+        if (delay === 'response') {
+          markStarted();
+          return delayed;
+        }
+        return Promise.resolve({
+          ok: true, status: 200, json: () => { markStarted(); return delayed; }
+        });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 401 });
+
+    const oldSync = db.sync();
+    expect(db.sync()).toBe(oldSync);
+    await started;
+    expect(window.fetch.mock.calls[0][1].headers.Authorization).toBe(['Bearer', 'old-token'].join(' '));
+    await expect(db.setApiToken('new-token', passphrase)).resolves.toBe(true);
+    const freshSync = db.sync({ afterCurrent: true });
+    expect(freshSync).not.toBe(oldSync);
+    expect(window.fetch).toHaveBeenCalledTimes(1);
+
+    releaseOld(delay === 'response' ? { ok: true, status: 200, json: async () => oldData } : oldData);
+    await expect(oldSync).resolves.toEqual({});
+    await expect(freshSync).resolves.toEqual({});
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+    expect(window.fetch.mock.calls[1][1].headers.Authorization).toBe(['Bearer', 'new-token'].join(' '));
+    expect(db.syncStatus()).toEqual({ status: 'unauthorized', lastSyncedAt: null });
+    expect(db.get('careNotes', [])).toEqual([]);
+    expect(window.localStorage.getItem('basa__apiSynced')).toBeNull();
+    expect(window.localStorage.getItem('basa__meta')).toBeNull();
+  });
+
+  test('ordinary sync calls share a single request and afterCurrent starts normally when idle', async () => {
+    const db = loadDb();
+    let release;
+    window.fetch = jest.fn(() => new Promise((resolve) => { release = resolve; }));
+    const sync = db.sync({ afterCurrent: true });
+    expect(db.sync()).toBe(sync);
+    await Promise.resolve();
+    expect(window.fetch).toHaveBeenCalledTimes(1);
+    release({ ok: true, status: 200, json: async () => ({}) });
+    await expect(sync).resolves.toEqual({});
+    expect(db.syncStatus().status).toBe('ok');
+  });
+
+  test.each(['ok', 'unauthorized', 'error'])('stale startup hydration (%s) cannot overwrite a new-token sync result or local data', async (outcome) => {
+    window.PouchDB = createPouchMock({
+      basa_careNotes: { _id: 'basa_careNotes', value: ['local notes'] }
+    });
+    const db = loadDb();
+    await db.setApiToken('old-token', passphrase);
+    let releaseOld;
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    window.fetch = jest.fn()
+      .mockImplementationOnce(() => {
+        markStarted();
+        return new Promise((resolve, reject) => { releaseOld = { resolve, reject }; });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 401 });
+    const hydration = db.hydrate();
+    await started;
+    await db.setApiToken('new-token', passphrase);
+    await expect(db.sync({ afterCurrent: true })).resolves.toEqual({});
+    expect(db.syncStatus().status).toBe('unauthorized');
+    if (outcome === 'error') releaseOld.reject(new Error('old network failure'));
+    else releaseOld.resolve({
+      ok: outcome === 'ok', status: outcome === 'ok' ? 200 : 401,
+      json: async () => ({ careNotes: { value: ['old account'], updatedAt: '2026-01-01T00:00:00.000Z' } })
+    });
+    await expect(hydration).resolves.toEqual({ careNotes: ['local notes'] });
+    expect(db.syncStatus()).toEqual({ status: 'unauthorized', lastSyncedAt: null });
+    expect(db.get('careNotes', [])).toEqual(['local notes']);
+    expect(window.localStorage.getItem('basa__apiSynced')).toBeNull();
+    expect(window.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(['remove', 'replace'])('external vault %s invalidates an old GET without changing token generation', async (action) => {
+    const db = loadDb();
+    await db.setApiToken('old-token', passphrase);
+    let releaseOld;
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    window.fetch = jest.fn()
+      .mockImplementationOnce(() => {
+        markStarted();
+        return new Promise((resolve) => { releaseOld = resolve; });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 401 });
+    const hydration = db.hydrate();
+    await started;
+    if (action === 'remove') window.localStorage.removeItem(storageKey);
+    else window.localStorage.setItem(storageKey, '{external replacement');
+    await db.sync({ afterCurrent: true });
+    const status = db.syncStatus();
+    const staleBody = jest.fn(async () => ({ careNotes: { value: ['stale'], updatedAt: '2026-01-01T00:00:00.000Z' } }));
+    releaseOld({ ok: true, status: 200, json: staleBody });
+    await expect(hydration).resolves.toEqual({});
+    expect(staleBody).not.toHaveBeenCalled();
+    expect(db.syncStatus()).toEqual(status);
+    expect(db.getApiToken()).toBe('');
+    expect(db.get('careNotes', [])).toEqual([]);
+    expect(window.localStorage.getItem('basa__apiSynced')).toBeNull();
+    expect(status.status).toBe(action === 'remove' ? 'unauthorized' : 'offline');
+  });
+
+  test.each(['ok', 'unauthorized', 'error', 'external removal'])('stale PUT (%s) cannot change validated status or suppress a later push', async (outcome) => {
+    const db = loadDb();
+    await db.setApiToken('old-token', passphrase);
+    await db.hydrate();
+    let releaseOld;
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    window.fetch = jest.fn()
+      .mockImplementationOnce(() => {
+        markStarted();
+        return new Promise((resolve, reject) => { releaseOld = { resolve, reject }; });
+      })
+      .mockResolvedValueOnce({ ok: false, status: 401 });
+    const save = db.set('careNotes', ['pending notes']);
+    await started;
+    if (outcome === 'external removal') window.localStorage.removeItem(storageKey);
+    else await db.setApiToken('new-token', passphrase);
+    await db.sync({ afterCurrent: true });
+    const status = db.syncStatus();
+    expect(status.status).toBe('unauthorized');
+    if (outcome === 'error') releaseOld.reject(new Error('old network failure'));
+    else releaseOld.resolve({ ok: outcome !== 'unauthorized', status: outcome === 'unauthorized' ? 401 : 200 });
+    await save;
+    expect(db.syncStatus()).toEqual(status);
+
+    window.fetch = jest.fn(() => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }));
+    await db.sync();
+    expect(window.fetch.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1);
+  });
+});
 
 describe('BasaDB persistence layer', () => {
   beforeEach(() => {
@@ -200,6 +640,7 @@ describe('BasaDB sync with the Basa API server', () => {
 
     await db.hydrate();
     expect(window.fetch.mock.calls[0][1].headers.Authorization).toBe(['Bearer', 'secret'].join(' '));
+    expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
   });
 
   test('the server wins on the first sync of a device', async () => {
@@ -456,7 +897,7 @@ describe('BasaDB sync with the Basa API server', () => {
 
     expect(db.getApiToken()).toBe('');
     expect(db.syncStatus().status).toBe('idle');
-    expect(db.setApiToken('  abc123  ')).toBe(true);
+    await expect(db.setApiToken('  abc123  ', 'unlock phrase')).resolves.toBe(true);
     expect(db.getApiToken()).toBe('abc123');
 
     window.fetch = jest.fn(() => jsonResponse(401, { error: 'unauthorized' }));
@@ -467,7 +908,7 @@ describe('BasaDB sync with the Basa API server', () => {
     await db.sync();
     expect(db.syncStatus().status).toBe('offline');
 
-    expect(db.setApiToken('')).toBe(true);
+    expect(db.clearApiToken()).toBe(true);
     expect(db.getApiToken()).toBe('');
     expect(window.localStorage.getItem('basa__apiToken')).toBeNull();
   });

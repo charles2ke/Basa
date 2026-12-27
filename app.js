@@ -384,8 +384,9 @@ function init() {
     // Basa API token (only visible when served by the Basa API server)
     document.getElementById('server-sync').addEventListener('submit', (e) => {
         e.preventDefault();
-        saveApiToken(document.getElementById('api-token-input').value);
+        saveApiToken(document.getElementById('api-token-input').value, document.getElementById('api-token-passphrase').value);
     });
+    document.getElementById('btn-unlock-api-token').addEventListener('click', () => unlockApiToken(document.getElementById('api-token-passphrase').value));
     document.getElementById('btn-clear-api-token').addEventListener('click', clearApiToken);
     renderServerSyncStatus();
 
@@ -443,9 +444,13 @@ function isServerSyncEnabled() {
 }
 
 // Pull changes other devices pushed to the Basa API server since the last sync
-function syncWithServer() {
+function syncWithServer(options) {
     if (!isServerSyncEnabled() || typeof BasaDB.sync !== 'function') return Promise.resolve(false);
-    return BasaDB.sync().then((changed) => {
+    if (isApiTokenLocked()) {
+        renderServerSyncStatus();
+        return Promise.resolve(false);
+    }
+    return BasaDB.sync(options).then((changed) => {
         renderServerSyncStatus();
         if (!changed || Object.keys(changed).length === 0) return false;
         applyStoredState({ background: true, changed });
@@ -475,6 +480,12 @@ const SERVER_SYNC_MESSAGES = {
     rejected: 'The server rejected a sync request - changes are kept on this device.',
     offline: 'Server unreachable - changes are kept on this device.'
 };
+let apiTokenBusy = false;
+
+function isApiTokenLocked() {
+    return typeof BasaDB.hasStoredApiToken === 'function' && BasaDB.hasStoredApiToken() &&
+        typeof BasaDB.getApiToken === 'function' && !BasaDB.getApiToken();
+}
 
 function renderServerSyncStatus() {
     const section = document.getElementById('server-sync');
@@ -484,44 +495,97 @@ function renderServerSyncStatus() {
     if (!enabled) return;
 
     const hasToken = typeof BasaDB.getApiToken === 'function' && BasaDB.getApiToken() !== '';
+    const hasStoredToken = typeof BasaDB.hasStoredApiToken === 'function' && BasaDB.hasStoredApiToken();
+    const locked = isApiTokenLocked();
     const input = document.getElementById('api-token-input');
     // Never echo the stored token back into the page
-    const placeholder = hasToken ? 'Token saved on this device' : 'API token';
+    const placeholder = 'API token';
     const dict = languageDictionary(state.language);
     input.dataset.i18nplaceholder = placeholder;
     input.placeholder = translateReminderText(dict, placeholder);
-    document.getElementById('btn-clear-api-token').disabled = !hasToken;
+    document.getElementById('btn-save-api-token').disabled = apiTokenBusy;
+    document.getElementById('btn-unlock-api-token').disabled = apiTokenBusy || !locked;
+    document.getElementById('btn-clear-api-token').disabled = apiTokenBusy || (!hasToken && !hasStoredToken);
 
     const info = typeof BasaDB.syncStatus === 'function' ? BasaDB.syncStatus() : { status: 'idle' };
-    const message = SERVER_SYNC_MESSAGES[info.status] || SERVER_SYNC_MESSAGES.idle;
+    const message = locked ? 'Token locked. Unlock it to sync.' : (SERVER_SYNC_MESSAGES[info.status] || SERVER_SYNC_MESSAGES.idle);
     const status = document.getElementById('server-sync-status');
     status.textContent = translateReminderText(dict, message);
-    status.classList.toggle('text-red-600', info.status === 'unauthorized' || info.status === 'rejected');
+    status.classList.toggle('text-red-600', !locked && (info.status === 'unauthorized' || info.status === 'rejected'));
 }
 
-function saveApiToken(token) {
-    if (!isServerSyncEnabled()) return Promise.resolve(false);
+async function saveApiToken(token, passphrase) {
+    if (!isServerSyncEnabled() || apiTokenBusy) return false;
     const value = String(token == null ? '' : token).trim();
+    const secret = String(passphrase == null ? '' : passphrase);
+    document.getElementById('api-token-input').value = '';
+    document.getElementById('api-token-passphrase').value = '';
     if (!value) {
         showToast('Enter the API token first.', 'error');
-        return Promise.resolve(false);
+        return false;
     }
-    BasaDB.setApiToken(value);
-    document.getElementById('api-token-input').value = '';
-    return syncWithServer().then(() => {
+    if (!secret.trim()) {
+        showToast('Enter a token passphrase first.', 'error');
+        return false;
+    }
+    apiTokenBusy = true;
+    renderServerSyncStatus();
+    try {
+        if (!await BasaDB.setApiToken(value, secret)) {
+            showToast('Could not save token. Secure browser crypto and storage are required.', 'error');
+            return false;
+        }
+        await syncWithServer({ afterCurrent: true });
         const status = BasaDB.syncStatus().status;
         if (status === 'ok') showToast('API token saved. Synced with the Basa server.', 'success');
         else if (status === 'unauthorized') showToast('The server rejected the API token.', 'error');
         else if (status === 'rejected') showToast('The server rejected a sync request - changes are kept on this device.', 'error');
         else showToast('API token saved. The server is unreachable right now.', 'info');
         return status === 'ok';
-    });
+    } catch (err) {
+        showToast('Could not save or sync token. Check browser crypto, storage and connection.', 'error');
+        return false;
+    } finally {
+        apiTokenBusy = false;
+        renderServerSyncStatus();
+    }
+}
+
+async function unlockApiToken(passphrase) {
+    if (!isServerSyncEnabled() || apiTokenBusy) return false;
+    const secret = String(passphrase == null ? '' : passphrase);
+    document.getElementById('api-token-passphrase').value = '';
+    if (!secret.trim()) {
+        showToast('Enter a token passphrase first.', 'error');
+        return false;
+    }
+    apiTokenBusy = true;
+    renderServerSyncStatus();
+    try {
+        if (!await BasaDB.unlockApiToken(secret)) {
+            showToast('Could not unlock token. Check the passphrase and browser crypto and storage availability.', 'error');
+            return false;
+        }
+        await syncWithServer({ afterCurrent: true });
+        return true;
+    } catch (err) {
+        showToast('Could not unlock or sync token. Check browser crypto, storage and connection.', 'error');
+        return false;
+    } finally {
+        apiTokenBusy = false;
+        renderServerSyncStatus();
+    }
 }
 
 function clearApiToken() {
-    if (!isServerSyncEnabled()) return false;
-    BasaDB.setApiToken('');
+    if (!isServerSyncEnabled() || apiTokenBusy) return false;
     document.getElementById('api-token-input').value = '';
+    document.getElementById('api-token-passphrase').value = '';
+    if (!BasaDB.clearApiToken()) {
+        renderServerSyncStatus();
+        showToast('Could not remove token from browser storage.', 'error');
+        return false;
+    }
     renderServerSyncStatus();
     showToast('API token removed from this device.', 'info');
     return true;
@@ -3195,6 +3259,7 @@ if (typeof window !== 'undefined') {
     window.hydrateFromDatabase = hydrateFromDatabase;
     window.syncWithServer = syncWithServer;
     window.saveApiToken = saveApiToken;
+    window.unlockApiToken = unlockApiToken;
     window.clearApiToken = clearApiToken;
     window.renderServerSyncStatus = renderServerSyncStatus;
     window.EMERGENCY_NUMBERS = EMERGENCY_NUMBERS;
