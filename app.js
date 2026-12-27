@@ -2826,7 +2826,7 @@ function updateUI() {
             
             // Preview card alerts on click
             item.addEventListener('click', () => {
-                showToast(`Decrypted "${d.title}" (${d.category}, uploaded ${d.date}) - still encrypted on this device.`, 'info');
+                showToast(`"${d.title}" (${d.category}, ${d.date}): record details only; no file is stored.`, 'info');
             });
 
             vaultGrid.appendChild(item);

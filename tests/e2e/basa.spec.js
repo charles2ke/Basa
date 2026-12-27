@@ -174,8 +174,8 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
     await page.fill("#vault-title", "Cardiology Clinic Report Nov 2026");
     await page.selectOption("#vault-category", "Lab Report");
     
-    // Trigger mock encryption upload
-    await page.click("text=Upload & Encrypt File");
+    await expect(page.locator("#panel-vault")).toContainText("Selected files are not saved or uploaded.");
+    await page.click("text=Save Record Details");
 
     // Check record is listed inside archive grid
     const vaultGrid = page.locator("#vault-grid");
@@ -467,6 +467,7 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
 
   test("Wearable connections and manual vitals sync", async ({ page }) => {
     await openTab(page, "vitals");
+    await expect(page.locator("#panel-vitals")).toContainText("Simulation only: no devices are connected.");
 
     const connectBtn = page.locator("#btn-wearable-garmin");
     await expect(connectBtn).toHaveText("Connect");
