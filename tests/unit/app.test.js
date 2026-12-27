@@ -1404,6 +1404,57 @@ describe('Basa Dashboard Unit Tests', () => {
     delete window.BasaDB;
   });
 
+  test.each(['parent', 'child'])('preserves a %s draft when synced profiles are reordered', async (kind) => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.localStorage.setItem(`basa_${kind}Profiles`, JSON.stringify([{ name: 'Alice' }, { name: 'Bob' }]));
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    document.getElementById(`${kind}-name`).value = 'Alice draft';
+    window.switchTab('overview');
+    const updated = [{ name: 'Bob' }, { name: 'Alice remote' }];
+    window.localStorage.setItem(`basa_${kind}Profiles`, JSON.stringify(updated));
+    window.BasaDB.sync.mockResolvedValue({ [`${kind}Profiles`]: updated });
+    await window.syncWithServer();
+    await window.syncWithServer();
+    window.switchTab(`setup-${kind}`);
+    expect(document.getElementById(`${kind}-name`).value).toBe('Alice draft');
+    expect(document.getElementById(`setup-${kind}-list`).textContent).toContain('Alice remote');
+
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    document.getElementById(`setup-${kind}-form`).dispatchEvent(new Event('submit'));
+    expect(window.state[`${kind}Profiles`].map(p => p.name)).toEqual(['Bob', 'Alice remote']);
+    expect(document.getElementById(`${kind}-name`).value).toBe('Alice draft');
+    document.getElementById(`setup-${kind}-form`).dispatchEvent(new Event('submit'));
+    expect(window.state[`${kind}Profiles`].map(p => p.name)).toEqual(['Bob', 'Alice remote', 'Alice draft']);
+    confirm.mockRestore();
+    delete window.BasaDB;
+  });
+
+  test('saving one conflicted profile draft keeps the other draft and its conflict', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.localStorage.setItem('basa_parentProfiles', JSON.stringify([{ name: 'Parent' }]));
+    window.localStorage.setItem('basa_childProfiles', JSON.stringify([{ name: 'Caregiver' }]));
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.getElementById('parent-name').value = 'Parent draft';
+    document.getElementById('child-name').value = 'Caregiver draft';
+
+    const changed = { parentProfiles: [{ name: 'Remote parent' }], childProfiles: [{ name: 'Remote caregiver' }] };
+    Object.entries(changed).forEach(([key, value]) => window.localStorage.setItem(`basa_${key}`, JSON.stringify(value)));
+    window.BasaDB.sync.mockResolvedValue(changed);
+    await window.syncWithServer();
+
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    document.getElementById('setup-parent-form').dispatchEvent(new Event('submit'));
+    expect(document.getElementById('child-name').value).toBe('Caregiver draft');
+    document.getElementById('setup-child-form').dispatchEvent(new Event('submit'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(window.state.childProfiles.map(p => p.name)).toEqual(['Remote caregiver', 'Caregiver draft']);
+    confirm.mockRestore();
+    delete window.BasaDB;
+  });
+
   test('the server sync section stays hidden on static hosting', () => {
     require('../../app.js');
     expect(document.getElementById('server-sync').classList.contains('hidden')).toBe(true);

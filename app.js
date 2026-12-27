@@ -527,11 +527,34 @@ function clearApiToken() {
     return true;
 }
 
-// Set when a background sync skipped redrawing the setup forms
-let setupFormsStale = false;
+const setupFormBaseline = {};
+const setupFormConflict = { parent: false, child: false };
 
-function isSetupTab(tabId) {
-    return tabId === 'setup-parent' || tabId === 'setup-child';
+function setupFormValues(kind) {
+    return Array.from(document.querySelectorAll(`#setup-${kind}-form input, #setup-${kind}-form select, #setup-${kind}-form textarea`))
+        .map(input => ({ value: input.value, checked: input.checked }));
+}
+
+function restoreSetupForm(kind, values) {
+    document.querySelectorAll(`#setup-${kind}-form input, #setup-${kind}-form select, #setup-${kind}-form textarea`)
+        .forEach((input, index) => {
+            input.value = values[index].value;
+            input.checked = values[index].checked;
+        });
+}
+
+function renderSetupFormsKeepingOtherDraft(kind) {
+    const other = kind === 'parent' ? 'child' : 'parent';
+    const values = setupFormValues(other);
+    const baseline = setupFormBaseline[other];
+    const conflict = setupFormConflict[other];
+    const dirty = JSON.stringify(values) !== JSON.stringify(baseline);
+    renderSetupForms();
+    if (dirty) {
+        restoreSetupForm(other, values);
+        setupFormBaseline[other] = baseline;
+        setupFormConflict[other] = conflict;
+    }
 }
 
 // Re-render every view from the freshly merged storage mirror. Background syncs
@@ -539,6 +562,16 @@ function isSetupTab(tabId) {
 function applyStoredState(options) {
     const background = !!(options && options.background);
     const editing = { parent: state.activeParentIndex, child: state.activeChildIndex };
+    const profiles = { parent: JSON.stringify(state.parentProfiles), child: JSON.stringify(state.childProfiles) };
+    const drafts = {};
+    if (background) {
+        ['parent', 'child'].forEach(kind => {
+            const values = setupFormValues(kind);
+            if (JSON.stringify(values) !== JSON.stringify(setupFormBaseline[kind])) {
+                drafts[kind] = { values, baseline: setupFormBaseline[kind] };
+            }
+        });
+    }
     loadStateFromStorage();
     if (background) {
         state.activeParentIndex = editing.parent;
@@ -553,12 +586,16 @@ function applyStoredState(options) {
     const profileKeys = ['parentProfiles', 'childProfiles', 'parentProfile', 'childProfile', 'activeParentIndex', 'activeChildIndex'];
     const profilesChanged = !background || !options.changed || profileKeys.some(key => Object.prototype.hasOwnProperty.call(options.changed, key));
     if (profilesChanged) {
-        if (background && isSetupTab(state.activeTab)) {
-            setupFormsStale = true;
-        } else {
-            setupFormsStale = false;
-            renderSetupForms();
-        }
+        const conflicts = { ...setupFormConflict };
+        ['parent', 'child'].forEach(kind => {
+            if (drafts[kind] && profiles[kind] !== JSON.stringify(state[`${kind}Profiles`])) conflicts[kind] = true;
+        });
+        renderSetupForms();
+        Object.keys(drafts).forEach(kind => {
+            restoreSetupForm(kind, drafts[kind].values);
+            setupFormBaseline[kind] = drafts[kind].baseline;
+            setupFormConflict[kind] = conflicts[kind];
+        });
     }
     renderEmergencyNumbers();
     updateUI();
@@ -613,10 +650,6 @@ function switchTab(tabId) {
     });
 
     // Special renders when switching to specific tabs
-    if (isSetupTab(tabId) && setupFormsStale) {
-        setupFormsStale = false;
-        renderSetupForms();
-    }
     if (tabId === 'vitals') {
         renderVitalsChart('bp');
     }
@@ -902,6 +935,10 @@ function toggleTheme() {
 // Persist the parent profile captured on the parent setup page
 function handleSaveParentSetup(e) {
     e.preventDefault();
+    if (setupFormConflict.parent) {
+        if (!window.confirm('The parent profiles changed on another device. Save your draft as a new profile?')) return;
+        state.activeParentIndex = state.parentProfiles.length;
+    }
 
     const profile = {
         name: document.getElementById('parent-name').value.trim(),
@@ -926,7 +963,7 @@ function handleSaveParentSetup(e) {
     syncActiveProfiles();
 
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
     updateUI();
 
     if (state.parentProfile.largeText && state.viewMode !== 'parent') {
@@ -937,6 +974,10 @@ function handleSaveParentSetup(e) {
 // Persist the caregiver ("child") profile captured on the child setup page
 function handleSaveChildSetup(e) {
     e.preventDefault();
+    if (setupFormConflict.child) {
+        if (!window.confirm('The caregiver profiles changed on another device. Save your draft as a new profile?')) return;
+        state.activeChildIndex = state.childProfiles.length;
+    }
 
     const profile = {
         name: document.getElementById('child-name').value.trim(),
@@ -962,20 +1003,20 @@ function handleSaveChildSetup(e) {
     syncActiveProfiles();
 
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
     updateUI();
 }
 
 // Show a blank form so an extra parent can be registered
 function startNewParentProfile() {
     state.activeParentIndex = state.parentProfiles.length;
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
 }
 
 // Show a blank form so an extra child / caregiver can be registered
 function startNewChildProfile() {
     state.activeChildIndex = state.childProfiles.length;
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
 }
 
 // Load an existing parent profile into the form and make it the active one
@@ -984,7 +1025,7 @@ function selectParentProfile(index) {
     state.activeParentIndex = index;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
     updateUI();
 }
 
@@ -994,7 +1035,7 @@ function selectChildProfile(index) {
     state.activeChildIndex = index;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
     updateUI();
 }
 
@@ -1004,7 +1045,7 @@ function removeParentProfile(index) {
     if (state.activeParentIndex > index) state.activeParentIndex -= 1;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
     updateUI();
 }
 
@@ -1014,7 +1055,7 @@ function removeChildProfile(index) {
     if (state.activeChildIndex > index) state.activeChildIndex -= 1;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
     updateUI();
 }
 
@@ -1086,6 +1127,11 @@ function renderSetupForms() {
         c => c.name, c => c.relationship || 'Caregiver',
         selectChildProfile, removeChildProfile,
         'No caregivers added yet. Save the form to add the first one.');
+
+    ['parent', 'child'].forEach(kind => {
+        setupFormBaseline[kind] = setupFormValues(kind);
+        setupFormConflict[kind] = false;
+    });
 }
 
 // Render a form title as a translatable base phrase plus an untranslated numeric suffix,
