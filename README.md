@@ -155,7 +155,7 @@ This prototype is **not production or enterprise ready**. Current status:
 
 | Checklist | Status |
 | :--- | :--- |
-| Dependencies and vulnerabilities | Direct development dependencies are pinned and locked; Dependabot checks npm and Actions weekly. Tailwind 3 remains because version 4 requires a migration. Full `npm audit` reports high-severity issues in the test-only `parse5` chain; `npm audit --omit=dev` checks production dependencies. Reassess upstream fixes before release. Vendored PouchDB requires a manual version check. |
+| Dependencies and vulnerabilities | Direct development dependencies are pinned and locked; Dependabot checks npm and Actions weekly. CI audits all dependencies. Tailwind 3 remains because version 4 requires a migration. Vendored PouchDB requires a manual version check. |
 | CI and tests | PR CI checks JavaScript syntax, CSS freshness, unit coverage and Playwright; syntax checking is not a full lint. CI results and branch protection must be verified in GitHub. |
 | Secrets and security | No app credentials are required. The app has no authentication, authorization, encrypted storage, or access isolation; don't use real sensitive data. CI uses the GitHub-provided token. History-wide secret scanning, dependency alerts, code scanning and repository settings require owner verification. See [SECURITY.md](SECURITY.md). |
 | Observability | Server logs, metrics, health checks and centralized error tracking are not applicable to this static-only checkout. Browser errors are not centrally collected. |
