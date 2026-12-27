@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <!-- No backend: only same-origin assets plus the IP country lookup used for emergency numbers -->
+    <!-- Same-origin assets plus the IP country lookup for emergency numbers; the optional Basa API (server/) is same-origin too -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://ipapi.co; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <meta name="referrer" content="no-referrer">
     <meta name="description" content="basa - an offline-first elder care dashboard for families looking after an ageing parent. Routines, vitals, care notes and records stay on your device.">
@@ -175,6 +175,32 @@
                     <input id="import-backup-file" type="file" accept="application/json,.json" class="hidden">
                     <p id="backup-status" class="text-[10px] text-gray-500">All data stays on this device.</p>
                 </div>
+
+                <!-- Basa API token and sync status (only shown when served by the Basa API server) -->
+                <form id="server-sync" class="space-y-2 hidden" autocomplete="off">
+                    <p class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Server Sync</p>
+                    <label for="api-token-input" class="sr-only">API token</label>
+                    <input id="api-token-input" type="password" autocomplete="off" spellcheck="false" placeholder="API token"
+                        class="w-full bg-white border border-gray-200 text-gray-700 rounded-lg text-xs px-2 py-1.5">
+                    <label for="api-token-passphrase" class="sr-only">Token passphrase</label>
+                    <input id="api-token-passphrase" type="password" autocomplete="off" spellcheck="false" placeholder="Token passphrase"
+                        class="w-full bg-white border border-gray-200 text-gray-700 rounded-lg text-xs px-2 py-1.5">
+                    <div class="flex items-center gap-2">
+                        <button id="btn-save-api-token" type="submit"
+                            class="flex-1 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs font-semibold px-2 py-1.5 hover:bg-gray-100 hover:text-gray-900 transition">
+                            Save Token
+                        </button>
+                        <button id="btn-unlock-api-token" type="button"
+                            class="flex-1 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs font-semibold px-2 py-1.5 hover:bg-gray-100 hover:text-gray-900 transition">
+                            Unlock Token
+                        </button>
+                        <button id="btn-clear-api-token" type="button"
+                            class="flex-1 bg-white border border-gray-200 text-gray-700 rounded-lg text-xs font-semibold px-2 py-1.5 hover:bg-gray-100 hover:text-gray-900 transition">
+                            Clear Token
+                        </button>
+                    </div>
+                    <p id="server-sync-status" data-i18n-managed role="status" class="text-[10px] text-gray-500">Not synced yet.</p>
+                </form>
 
                 <div class="text-xs text-gray-600">
                     <p class="font-bold">Home Ambient Stats</p>

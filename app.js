@@ -381,6 +381,15 @@ function init() {
     });
     document.getElementById('import-backup-file').addEventListener('change', handleImportBackupChange);
 
+    // Basa API token (only visible when served by the Basa API server)
+    document.getElementById('server-sync').addEventListener('submit', (e) => {
+        e.preventDefault();
+        saveApiToken(document.getElementById('api-token-input').value, document.getElementById('api-token-passphrase').value);
+    });
+    document.getElementById('btn-unlock-api-token').addEventListener('click', () => unlockApiToken(document.getElementById('api-token-passphrase').value));
+    document.getElementById('btn-clear-api-token').addEventListener('click', clearApiToken);
+    renderServerSyncStatus();
+
     // Overdue reminder badge jumps straight to the daily schedule
     document.getElementById('reminder-alert-badge').addEventListener('click', () => switchTab('scheduler'));
     applyTheme(state.theme);
@@ -405,34 +414,257 @@ function init() {
     if (engineLabel && typeof BasaDB !== 'undefined' && BasaDB) {
         engineLabel.textContent = `Storage: ${BasaDB.engine()}`;
     }
-    hydrateFromDatabase();
+    hydrateFromDatabase().then(startServerSync);
 
     // Resolve emergency service numbers for the current IP location
     detectEmergencyLocation(false);
 }
 
 // Re-read the state from the NoSQL database once its asynchronous handle is ready
+// (or, without PouchDB, merge the Basa API server copy when served by it)
 function hydrateFromDatabase() {
-    if (typeof BasaDB === 'undefined' || !BasaDB || !BasaDB.isAvailable()) {
-        return Promise.resolve(false);
-    }
+    if (typeof BasaDB === 'undefined' || !BasaDB) return Promise.resolve(false);
+    const remote = isServerSyncEnabled();
+    if (!BasaDB.isAvailable() && !remote) return Promise.resolve(false);
 
     return BasaDB.hydrate().then((data) => {
+        renderServerSyncStatus();
         if (!data || Object.keys(data).length === 0) {
             saveState(); // First run: publish the seeded state into the database
             return false;
         }
-        loadStateFromStorage();
-        setViewMode(state.viewMode);
-        const slider = document.getElementById('geofence-radius-slider');
-        slider.value = state.geofence.radius;
-        document.getElementById('geofence-radius-val').textContent = `${state.geofence.radius} meters`;
-        checkGeofenceStatus(false);
-        renderSetupForms();
-        renderEmergencyNumbers();
-        updateUI();
+        applyStoredState();
         return true;
     });
+}
+
+function isServerSyncEnabled() {
+    return typeof BasaDB !== 'undefined' && !!BasaDB &&
+        typeof BasaDB.isRemoteEnabled === 'function' && BasaDB.isRemoteEnabled();
+}
+
+// Pull changes other devices pushed to the Basa API server since the last sync
+function syncWithServer(options) {
+    if (!isServerSyncEnabled() || typeof BasaDB.sync !== 'function') return Promise.resolve(false);
+    if (isApiTokenLocked()) {
+        renderServerSyncStatus();
+        return Promise.resolve(false);
+    }
+    return BasaDB.sync(options).then((changed) => {
+        renderServerSyncStatus();
+        if (!changed || Object.keys(changed).length === 0) return false;
+        applyStoredState({ background: true, changed });
+        return true;
+    });
+}
+
+const SERVER_SYNC_INTERVAL_MS = 60 * 1000;
+let serverSyncTimer = null;
+
+// Keep syncing after startup: periodically while visible, on focus and when back online
+function startServerSync() {
+    if (!isServerSyncEnabled() || serverSyncTimer !== null) return;
+    const syncIfVisible = () => {
+        if (document.visibilityState !== 'hidden') syncWithServer();
+    };
+    serverSyncTimer = setInterval(syncIfVisible, SERVER_SYNC_INTERVAL_MS);
+    window.addEventListener('online', () => syncWithServer());
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', syncIfVisible);
+}
+
+const SERVER_SYNC_MESSAGES = {
+    idle: 'Not synced yet.',
+    ok: 'Synced with the Basa server.',
+    unauthorized: 'The server rejected the API token.',
+    rejected: 'The server rejected a sync request - changes are kept on this device.',
+    offline: 'Server unreachable - changes are kept on this device.'
+};
+let apiTokenBusy = false;
+
+function isApiTokenLocked() {
+    return typeof BasaDB.hasStoredApiToken === 'function' && BasaDB.hasStoredApiToken() &&
+        typeof BasaDB.getApiToken === 'function' && !BasaDB.getApiToken();
+}
+
+function renderServerSyncStatus() {
+    const section = document.getElementById('server-sync');
+    if (!section) return;
+    const enabled = isServerSyncEnabled();
+    section.classList.toggle('hidden', !enabled);
+    if (!enabled) return;
+
+    const hasToken = typeof BasaDB.getApiToken === 'function' && BasaDB.getApiToken() !== '';
+    const hasStoredToken = typeof BasaDB.hasStoredApiToken === 'function' && BasaDB.hasStoredApiToken();
+    const locked = isApiTokenLocked();
+    const input = document.getElementById('api-token-input');
+    // Never echo the stored token back into the page
+    const placeholder = 'API token';
+    const dict = languageDictionary(state.language);
+    input.dataset.i18nplaceholder = placeholder;
+    input.placeholder = translateReminderText(dict, placeholder);
+    document.getElementById('btn-save-api-token').disabled = apiTokenBusy;
+    document.getElementById('btn-unlock-api-token').disabled = apiTokenBusy || !locked;
+    document.getElementById('btn-clear-api-token').disabled = apiTokenBusy || (!hasToken && !hasStoredToken);
+
+    const info = typeof BasaDB.syncStatus === 'function' ? BasaDB.syncStatus() : { status: 'idle' };
+    const message = locked ? 'Token locked. Unlock it to sync.' : (SERVER_SYNC_MESSAGES[info.status] || SERVER_SYNC_MESSAGES.idle);
+    const status = document.getElementById('server-sync-status');
+    status.textContent = translateReminderText(dict, message);
+    status.classList.toggle('text-red-600', !locked && (info.status === 'unauthorized' || info.status === 'rejected'));
+}
+
+async function saveApiToken(token, passphrase) {
+    if (!isServerSyncEnabled() || apiTokenBusy) return false;
+    const value = String(token == null ? '' : token).trim();
+    const secret = String(passphrase == null ? '' : passphrase);
+    document.getElementById('api-token-input').value = '';
+    document.getElementById('api-token-passphrase').value = '';
+    if (!value) {
+        showToast('Enter the API token first.', 'error');
+        return false;
+    }
+    if (!secret.trim()) {
+        showToast('Enter a token passphrase first.', 'error');
+        return false;
+    }
+    apiTokenBusy = true;
+    renderServerSyncStatus();
+    try {
+        if (!await BasaDB.setApiToken(value, secret)) {
+            showToast('Could not save token. Secure browser crypto and storage are required.', 'error');
+            return false;
+        }
+        await syncWithServer({ afterCurrent: true });
+        const status = BasaDB.syncStatus().status;
+        if (status === 'ok') showToast('API token saved. Synced with the Basa server.', 'success');
+        else if (status === 'unauthorized') showToast('The server rejected the API token.', 'error');
+        else if (status === 'rejected') showToast('The server rejected a sync request - changes are kept on this device.', 'error');
+        else showToast('API token saved. The server is unreachable right now.', 'info');
+        return status === 'ok';
+    } catch (err) {
+        showToast('Could not save or sync token. Check browser crypto, storage and connection.', 'error');
+        return false;
+    } finally {
+        apiTokenBusy = false;
+        renderServerSyncStatus();
+    }
+}
+
+async function unlockApiToken(passphrase) {
+    if (!isServerSyncEnabled() || apiTokenBusy) return false;
+    const secret = String(passphrase == null ? '' : passphrase);
+    document.getElementById('api-token-passphrase').value = '';
+    if (!secret.trim()) {
+        showToast('Enter a token passphrase first.', 'error');
+        return false;
+    }
+    apiTokenBusy = true;
+    renderServerSyncStatus();
+    try {
+        if (!await BasaDB.unlockApiToken(secret)) {
+            showToast('Could not unlock token. Check the passphrase and browser crypto and storage availability.', 'error');
+            return false;
+        }
+        await syncWithServer({ afterCurrent: true });
+        return true;
+    } catch (err) {
+        showToast('Could not unlock or sync token. Check browser crypto, storage and connection.', 'error');
+        return false;
+    } finally {
+        apiTokenBusy = false;
+        renderServerSyncStatus();
+    }
+}
+
+function clearApiToken() {
+    if (!isServerSyncEnabled() || apiTokenBusy) return false;
+    document.getElementById('api-token-input').value = '';
+    document.getElementById('api-token-passphrase').value = '';
+    if (!BasaDB.clearApiToken()) {
+        renderServerSyncStatus();
+        showToast('Could not remove token from browser storage.', 'error');
+        return false;
+    }
+    renderServerSyncStatus();
+    showToast('API token removed from this device.', 'info');
+    return true;
+}
+
+const setupFormBaseline = {};
+const setupFormConflict = { parent: false, child: false };
+
+function setupFormValues(kind) {
+    return Array.from(document.querySelectorAll(`#setup-${kind}-form input, #setup-${kind}-form select, #setup-${kind}-form textarea`))
+        .map(input => ({ value: input.value, checked: input.checked }));
+}
+
+function restoreSetupForm(kind, values) {
+    document.querySelectorAll(`#setup-${kind}-form input, #setup-${kind}-form select, #setup-${kind}-form textarea`)
+        .forEach((input, index) => {
+            input.value = values[index].value;
+            input.checked = values[index].checked;
+        });
+}
+
+function renderSetupFormsKeepingOtherDraft(kind) {
+    const other = kind === 'parent' ? 'child' : 'parent';
+    const values = setupFormValues(other);
+    const baseline = setupFormBaseline[other];
+    const conflict = setupFormConflict[other];
+    const dirty = JSON.stringify(values) !== JSON.stringify(baseline);
+    renderSetupForms();
+    if (dirty) {
+        restoreSetupForm(other, values);
+        setupFormBaseline[other] = baseline;
+        setupFormConflict[other] = conflict;
+    }
+}
+
+// Re-render every view from the freshly merged storage mirror. Background syncs
+// keep the profile being edited (or added) and leave an open setup form alone.
+function applyStoredState(options) {
+    const background = !!(options && options.background);
+    const editing = { parent: state.activeParentIndex, child: state.activeChildIndex };
+    const profiles = { parent: JSON.stringify(state.parentProfiles), child: JSON.stringify(state.childProfiles) };
+    const drafts = {};
+    if (background) {
+        ['parent', 'child'].forEach(kind => {
+            const values = setupFormValues(kind);
+            if (JSON.stringify(values) !== JSON.stringify(setupFormBaseline[kind])) {
+                drafts[kind] = { values, baseline: setupFormBaseline[kind] };
+            }
+        });
+    }
+    loadStateFromStorage();
+    if (background) {
+        state.activeParentIndex = editing.parent;
+        state.activeChildIndex = editing.child;
+        syncActiveProfiles();
+    }
+    setViewMode(state.viewMode);
+    const slider = document.getElementById('geofence-radius-slider');
+    slider.value = state.geofence.radius;
+    document.getElementById('geofence-radius-val').textContent = `${state.geofence.radius} meters`;
+    checkGeofenceStatus(false);
+    const profileKeys = ['parentProfiles', 'childProfiles', 'parentProfile', 'childProfile', 'activeParentIndex', 'activeChildIndex'];
+    const profilesChanged = !background || !options.changed || profileKeys.some(key => Object.prototype.hasOwnProperty.call(options.changed, key));
+    if (profilesChanged) {
+        const conflicts = { ...setupFormConflict };
+        ['parent', 'child'].forEach(kind => {
+            if (drafts[kind] && profiles[kind] !== JSON.stringify(state[`${kind}Profiles`])) conflicts[kind] = true;
+        });
+        renderSetupForms();
+        Object.keys(drafts).forEach(kind => {
+            restoreSetupForm(kind, drafts[kind].values);
+            setupFormBaseline[kind] = drafts[kind].baseline;
+            setupFormConflict[kind] = conflicts[kind];
+        });
+    }
+    renderEmergencyNumbers();
+    updateUI();
+    applyTheme(state.theme);
+    setLanguage(state.language);
 }
 
 // Persist the current state into the NoSQL database (with synchronous mirror)
@@ -687,6 +919,7 @@ function setLanguage(code) {
     translateDocument();
     // Reminder labels are generated at render time, so redraw them in the new language
     if (typeof renderReminders === 'function') renderReminders();
+    if (typeof renderServerSyncStatus === 'function') renderServerSyncStatus();
 }
 
 // Replace every known English phrase with its translation (or restore English)
@@ -766,6 +999,10 @@ function toggleTheme() {
 // Persist the parent profile captured on the parent setup page
 function handleSaveParentSetup(e) {
     e.preventDefault();
+    if (setupFormConflict.parent) {
+        if (!window.confirm('The parent profiles changed on another device. Save your draft as a new profile?')) return;
+        state.activeParentIndex = state.parentProfiles.length;
+    }
 
     const profile = {
         name: document.getElementById('parent-name').value.trim(),
@@ -790,7 +1027,7 @@ function handleSaveParentSetup(e) {
     syncActiveProfiles();
 
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
     updateUI();
 
     if (state.parentProfile.largeText && state.viewMode !== 'parent') {
@@ -801,6 +1038,10 @@ function handleSaveParentSetup(e) {
 // Persist the caregiver ("child") profile captured on the child setup page
 function handleSaveChildSetup(e) {
     e.preventDefault();
+    if (setupFormConflict.child) {
+        if (!window.confirm('The caregiver profiles changed on another device. Save your draft as a new profile?')) return;
+        state.activeChildIndex = state.childProfiles.length;
+    }
 
     const profile = {
         name: document.getElementById('child-name').value.trim(),
@@ -826,20 +1067,20 @@ function handleSaveChildSetup(e) {
     syncActiveProfiles();
 
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
     updateUI();
 }
 
 // Show a blank form so an extra parent can be registered
 function startNewParentProfile() {
     state.activeParentIndex = state.parentProfiles.length;
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
 }
 
 // Show a blank form so an extra child / caregiver can be registered
 function startNewChildProfile() {
     state.activeChildIndex = state.childProfiles.length;
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
 }
 
 // Load an existing parent profile into the form and make it the active one
@@ -848,7 +1089,7 @@ function selectParentProfile(index) {
     state.activeParentIndex = index;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
     updateUI();
 }
 
@@ -858,7 +1099,7 @@ function selectChildProfile(index) {
     state.activeChildIndex = index;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
     updateUI();
 }
 
@@ -868,7 +1109,7 @@ function removeParentProfile(index) {
     if (state.activeParentIndex > index) state.activeParentIndex -= 1;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('parent');
     updateUI();
 }
 
@@ -878,7 +1119,7 @@ function removeChildProfile(index) {
     if (state.activeChildIndex > index) state.activeChildIndex -= 1;
     syncActiveProfiles();
     saveState();
-    renderSetupForms();
+    renderSetupFormsKeepingOtherDraft('child');
     updateUI();
 }
 
@@ -950,6 +1191,11 @@ function renderSetupForms() {
         c => c.name, c => c.relationship || 'Caregiver',
         selectChildProfile, removeChildProfile,
         'No caregivers added yet. Save the form to add the first one.');
+
+    ['parent', 'child'].forEach(kind => {
+        setupFormBaseline[kind] = setupFormValues(kind);
+        setupFormConflict[kind] = false;
+    });
 }
 
 // Render a form title as a translatable base phrase plus an untranslated numeric suffix,
@@ -3011,5 +3257,10 @@ if (typeof window !== 'undefined') {
     window.detectEmergencyLocation = detectEmergencyLocation;
     window.getEmergencyNumbers = getEmergencyNumbers;
     window.hydrateFromDatabase = hydrateFromDatabase;
+    window.syncWithServer = syncWithServer;
+    window.saveApiToken = saveApiToken;
+    window.unlockApiToken = unlockApiToken;
+    window.clearApiToken = clearApiToken;
+    window.renderServerSyncStatus = renderServerSyncStatus;
     window.EMERGENCY_NUMBERS = EMERGENCY_NUMBERS;
 }

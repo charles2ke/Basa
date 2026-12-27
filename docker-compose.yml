@@ -1,0 +1,15 @@
+services:
+  basa:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Required: shared secret for /api/v1 (see README "Backend API")
+      BASA_API_TOKEN: ${BASA_API_TOKEN:?Set BASA_API_TOKEN before starting the stack}
+      LOG_LEVEL: info
+    volumes:
+      - basa-data:/data
+    restart: unless-stopped
+
+volumes:
+  basa-data:

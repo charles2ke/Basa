@@ -1277,6 +1277,329 @@ describe('Basa Dashboard Unit Tests', () => {
     await expect(window.hydrateFromDatabase()).resolves.toBe(false);
   });
 
+  // BasaDB stand-in for a page served by the Basa API server without PouchDB
+  function remoteOnlyBasaDB(overrides = {}) {
+    let token = '';
+    let stored = false;
+    let status = 'idle';
+    const mirror = (key, fallback) => {
+      const raw = window.localStorage.getItem(`basa_${key}`);
+      return raw === null ? fallback : JSON.parse(raw);
+    };
+    return Object.assign({
+      isAvailable: () => false,
+      isRemoteEnabled: () => true,
+      engine: () => 'Local mirror + Basa API',
+      get: mirror,
+      getString: mirror,
+      set: jest.fn((key, value) => window.localStorage.setItem(`basa_${key}`, JSON.stringify(value))),
+      setString: jest.fn((key, value) => window.localStorage.setItem(`basa_${key}`, JSON.stringify(String(value)))),
+      hydrate: jest.fn(() => { status = 'ok'; return Promise.resolve({}); }),
+      sync: jest.fn(() => { status = 'ok'; return Promise.resolve({}); }),
+      getApiToken: () => token,
+      setApiToken: jest.fn(async (value) => { token = value; stored = true; return true; }),
+      unlockApiToken: jest.fn(async () => { token = 'unlocked-token'; return true; }),
+      clearApiToken: jest.fn(() => { token = ''; stored = false; return true; }),
+      hasStoredApiToken: () => stored,
+      syncStatus: () => ({ status, lastSyncedAt: null }),
+      setStatus: (value) => { status = value; }
+    }, overrides);
+  }
+
+  test('server sync runs at startup even without PouchDB', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+
+    require('../../app.js');
+    await expect(window.hydrateFromDatabase()).resolves.toBe(false);
+
+    expect(window.BasaDB.hydrate).toHaveBeenCalled();
+    expect(window.BasaDB.set).toHaveBeenCalledWith('routines', expect.any(Array));
+    expect(document.getElementById('server-sync').classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('server-sync-status').textContent).toBe('Synced with the Basa server.');
+
+    delete window.BasaDB;
+  });
+
+  test('later syncs re-render only when the server changed something', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+
+    await expect(window.syncWithServer()).resolves.toBe(false);
+
+    window.localStorage.setItem('basa_viewMode', JSON.stringify('parent'));
+    window.BasaDB.sync.mockImplementation(() => Promise.resolve({ viewMode: 'parent' }));
+    await expect(window.syncWithServer()).resolves.toBe(true);
+    expect(window.state.viewMode).toBe('parent');
+
+    delete window.BasaDB;
+  });
+
+  test('hydration and background sync apply theme and language preferences', async () => {
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const preferences = { theme: 'dark', language: 'hi' };
+    window.BasaDB.hydrate.mockImplementation(() => {
+      Object.entries(preferences).forEach(([key, value]) => {
+        window.localStorage.setItem(`basa_${key}`, JSON.stringify(value));
+      });
+      return Promise.resolve(preferences);
+    });
+    await expect(window.hydrateFromDatabase()).resolves.toBe(true);
+
+    const overviewTab = document.querySelector("button[data-tab='overview'] span");
+    const toggle = document.getElementById('btn-theme-toggle');
+    expect(document.body.classList.contains('dark-mode')).toBe(true);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(document.getElementById('language-select').value).toBe('hi');
+    expect(document.documentElement.lang).toBe('hi');
+    expect(overviewTab.textContent).toBe('डैशबोर्ड अवलोकन');
+
+    window.localStorage.setItem('basa_theme', JSON.stringify('light'));
+    window.localStorage.setItem('basa_language', JSON.stringify('en'));
+    window.BasaDB.sync.mockResolvedValue({ theme: 'light', language: 'en' });
+    await expect(window.syncWithServer()).resolves.toBe(true);
+
+    expect(document.body.classList.contains('dark-mode')).toBe(false);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(document.getElementById('language-select').value).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(overviewTab.textContent).toBe('Dashboard Overview');
+
+    delete window.BasaDB;
+  });
+
+  test('background syncs keep an open setup form and a profile being added', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the startup sync finish
+
+    window.switchTab('setup-parent');
+    window.startNewParentProfile();
+    const addingIndex = window.state.activeParentIndex;
+    expect(addingIndex).toBe(window.state.parentProfiles.length);
+    document.getElementById('parent-name').value = 'Half typed';
+
+    const notes = [{ id: 99, author: 'Emma', text: 'From the other device', time: '2026-01-01T00:00:00.000Z' }];
+    window.localStorage.setItem('basa_careNotes', JSON.stringify(notes));
+    window.BasaDB.sync.mockImplementation(() => Promise.resolve({ careNotes: notes }));
+    await expect(window.syncWithServer()).resolves.toBe(true);
+
+    expect(window.state.careNotes[0].text).toBe('From the other device');
+    expect(window.state.activeParentIndex).toBe(addingIndex);
+    expect(document.getElementById('parent-name').value).toBe('Half typed');
+
+    // Unrelated changes do not redraw the setup form on navigation either
+    window.switchTab('overview');
+    window.switchTab('setup-parent');
+    expect(document.getElementById('parent-name').value).toBe('Half typed');
+
+    document.getElementById('parent-phone').value = 'Unsaved phone';
+    window.switchTab('overview');
+    await expect(window.syncWithServer()).resolves.toBe(true);
+    window.switchTab('setup-parent');
+    expect(document.getElementById('parent-name').value).toBe('Half typed');
+    expect(document.getElementById('parent-phone').value).toBe('Unsaved phone');
+
+    delete window.BasaDB;
+  });
+
+  test.each(['parent', 'child'])('preserves a %s draft when synced profiles are reordered', async (kind) => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.localStorage.setItem(`basa_${kind}Profiles`, JSON.stringify([{ name: 'Alice' }, { name: 'Bob' }]));
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    document.getElementById(`${kind}-name`).value = 'Alice draft';
+    window.switchTab('overview');
+    const updated = [{ name: 'Bob' }, { name: 'Alice remote' }];
+    window.localStorage.setItem(`basa_${kind}Profiles`, JSON.stringify(updated));
+    window.BasaDB.sync.mockResolvedValue({ [`${kind}Profiles`]: updated });
+    await window.syncWithServer();
+    await window.syncWithServer();
+    window.switchTab(`setup-${kind}`);
+    expect(document.getElementById(`${kind}-name`).value).toBe('Alice draft');
+    expect(document.getElementById(`setup-${kind}-list`).textContent).toContain('Alice remote');
+
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    document.getElementById(`setup-${kind}-form`).dispatchEvent(new Event('submit'));
+    expect(window.state[`${kind}Profiles`].map(p => p.name)).toEqual(['Bob', 'Alice remote']);
+    expect(document.getElementById(`${kind}-name`).value).toBe('Alice draft');
+    document.getElementById(`setup-${kind}-form`).dispatchEvent(new Event('submit'));
+    expect(window.state[`${kind}Profiles`].map(p => p.name)).toEqual(['Bob', 'Alice remote', 'Alice draft']);
+    confirm.mockRestore();
+    delete window.BasaDB;
+  });
+
+  test('saving one conflicted profile draft keeps the other draft and its conflict', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.localStorage.setItem('basa_parentProfiles', JSON.stringify([{ name: 'Parent' }]));
+    window.localStorage.setItem('basa_childProfiles', JSON.stringify([{ name: 'Caregiver' }]));
+    require('../../app.js');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    document.getElementById('parent-name').value = 'Parent draft';
+    document.getElementById('child-name').value = 'Caregiver draft';
+
+    const changed = { parentProfiles: [{ name: 'Remote parent' }], childProfiles: [{ name: 'Remote caregiver' }] };
+    Object.entries(changed).forEach(([key, value]) => window.localStorage.setItem(`basa_${key}`, JSON.stringify(value)));
+    window.BasaDB.sync.mockResolvedValue(changed);
+    await window.syncWithServer();
+
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    document.getElementById('setup-parent-form').dispatchEvent(new Event('submit'));
+    expect(document.getElementById('child-name').value).toBe('Caregiver draft');
+    document.getElementById('setup-child-form').dispatchEvent(new Event('submit'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(window.state.childProfiles.map(p => p.name)).toEqual(['Remote caregiver', 'Caregiver draft']);
+    confirm.mockRestore();
+    delete window.BasaDB;
+  });
+
+  test('the server sync section stays hidden on static hosting', () => {
+    require('../../app.js');
+    expect(document.getElementById('server-sync').classList.contains('hidden')).toBe(true);
+  });
+
+  test('the API token is saved from the drawer form and never echoed back', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    require('../../app.js');
+
+    const input = document.getElementById('api-token-input');
+    const passphrase = document.getElementById('api-token-passphrase');
+    expect(input.type).toBe('password');
+    expect(passphrase.type).toBe('password');
+    expect(document.getElementById('btn-clear-api-token').disabled).toBe(true);
+
+    await expect(window.saveApiToken('  ')).resolves.toBe(false);
+    expect(window.BasaDB.setApiToken).not.toHaveBeenCalled();
+
+    input.value = 'secret-token';
+    passphrase.value = 'secret-passphrase';
+    document.getElementById('server-sync').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(window.BasaDB.setApiToken).toHaveBeenCalledWith('secret-token', 'secret-passphrase');
+    expect(window.BasaDB.sync).toHaveBeenCalled();
+    expect(window.BasaDB.sync).toHaveBeenCalledWith({ afterCurrent: true });
+    expect(input.value).toBe('');
+    expect(passphrase.value).toBe('');
+    expect(document.body.innerHTML).not.toContain('secret-token');
+    expect(document.body.innerHTML).not.toContain('secret-passphrase');
+    expect(document.getElementById('toast-container').textContent).toContain('API token saved. Synced with the Basa server.');
+
+    document.getElementById('btn-clear-api-token').click();
+    expect(window.BasaDB.clearApiToken).toHaveBeenCalled();
+    expect(input.placeholder).toBe('API token');
+
+    delete window.BasaDB;
+  });
+
+  test('a rejected API token is reported', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.BasaDB.sync.mockImplementation(() => {
+      window.BasaDB.setStatus('unauthorized');
+      return Promise.resolve({});
+    });
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    require('../../app.js');
+
+    await expect(window.saveApiToken('wrong', 'passphrase')).resolves.toBe(false);
+    const status = document.getElementById('server-sync-status');
+    expect(status.textContent).toBe('The server rejected the API token.');
+    expect(status.classList.contains('text-red-600')).toBe(true);
+
+    window.setLanguage('hi');
+    expect(status.textContent).toBe('सर्वर ने एपीआई टोकन अस्वीकार कर दिया।');
+
+    delete window.BasaDB;
+  });
+
+  test('a rejected sync request is reported without claiming the server is unreachable', async () => {
+    window.BasaDB = remoteOnlyBasaDB();
+    window.BasaDB.sync.mockImplementation(() => {
+      window.BasaDB.setStatus('rejected');
+      return Promise.resolve({});
+    });
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    require('../../app.js');
+
+    await expect(window.saveApiToken('token', 'passphrase')).resolves.toBe(false);
+    const status = document.getElementById('server-sync-status');
+    expect(status.textContent).toBe('The server rejected a sync request - changes are kept on this device.');
+    expect(status.classList.contains('text-red-600')).toBe(true);
+    window.setLanguage('hi');
+    expect(status.textContent).toBe('सर्वर ने सिंक अनुरोध अस्वीकार कर दिया - बदलाव इसी उपकरण पर रखे गए हैं।');
+
+    delete window.BasaDB;
+  });
+
+  test('a locked token blocks sync until successfully unlocked', async () => {
+    let unlocked = false;
+    window.BasaDB = remoteOnlyBasaDB({
+      hasStoredApiToken: () => true,
+      getApiToken: () => unlocked ? 'secret-token' : '',
+      unlockApiToken: jest.fn(async (passphrase) => {
+        if (passphrase !== 'correct') return false;
+        unlocked = true;
+        return true;
+      })
+    });
+    const i18n = require('../../i18n.js');
+    window.BASA_LANGUAGES = i18n.BASA_LANGUAGES;
+    window.BASA_TRANSLATIONS = i18n.BASA_TRANSLATIONS;
+    require('../../app.js');
+    const status = document.getElementById('server-sync-status');
+    const passphrase = document.getElementById('api-token-passphrase');
+    expect(status.textContent).toBe('Token locked. Unlock it to sync.');
+    window.setLanguage('bn');
+    expect(status.textContent).toBe('টোকেন লক করা আছে। সিঙ্ক করতে আনলক করুন।');
+    window.setLanguage('en');
+    expect(document.getElementById('btn-clear-api-token').disabled).toBe(false);
+    await expect(window.syncWithServer()).resolves.toBe(false);
+    expect(window.BasaDB.sync).not.toHaveBeenCalled();
+
+    passphrase.value = 'incorrect';
+    document.getElementById('btn-unlock-api-token').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(passphrase.value).toBe('');
+    expect(window.BasaDB.sync).not.toHaveBeenCalled();
+    expect(document.getElementById('toast-container').textContent).toContain('Could not unlock token.');
+    expect(status.textContent).toBe('Token locked. Unlock it to sync.');
+
+    await expect(window.unlockApiToken('correct')).resolves.toBe(true);
+    expect(window.BasaDB.sync).toHaveBeenCalledTimes(1);
+    expect(window.BasaDB.sync).toHaveBeenCalledWith({ afterCurrent: true });
+    expect(status.textContent).toBe('Synced with the Basa server.');
+    delete window.BasaDB;
+  });
+
+  test('failed token storage and removal are not reported as successful', async () => {
+    window.BasaDB = remoteOnlyBasaDB({
+      setApiToken: jest.fn(async () => false),
+      clearApiToken: jest.fn(() => false),
+      hasStoredApiToken: () => true
+    });
+    require('../../app.js');
+    const passphrase = document.getElementById('api-token-passphrase');
+    passphrase.value = 'secret';
+    await expect(window.saveApiToken('token', passphrase.value)).resolves.toBe(false);
+    expect(passphrase.value).toBe('');
+    expect(window.BasaDB.sync).not.toHaveBeenCalled();
+    expect(document.getElementById('toast-container').textContent).toContain('Could not save token.');
+    expect(document.getElementById('toast-container').textContent).not.toContain('API token saved.');
+    expect(window.clearApiToken()).toBe(false);
+    expect(document.getElementById('toast-container').textContent).toContain('Could not remove token');
+    delete window.BasaDB;
+  });
+
   test('wearable providers connect, persist and disconnect', () => {
     require('../../app.js');
 
