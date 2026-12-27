@@ -29,26 +29,26 @@ ships an optional self-hosted backend (TypeScript + Express + SQLite, Docker-rea
 <!-- LIVE_DEMO_START -->
 🚀 **Live site:** https://charles2ke.github.io/Basa/
 
-**Latest deployment run:** https://github.com/charles2ke/Basa/actions/runs/51974901708
+**Latest deployment run:** https://github.com/charles2ke/Basa/actions/runs/52077956837
 <!-- LIVE_DEMO_END -->
 
 ## CI/CD Status
 <!-- BUILD_STATUS_START -->
 ![Build Status](https://github.com/charles2ke/basa/actions/workflows/ci.yml/badge.svg)
 
-**Last Automated Update:** Sat, 26 Dec 2026 16:26:40 GMT
+**Last Automated Update:** Sun, 27 Dec 2026 07:57:54 GMT
 <!-- BUILD_STATUS_END -->
 
 ## Test Coverage Metrics
 <!-- COVERAGE_START -->
-![Coverage](https://img.shields.io/badge/Coverage-98.87%25-brightgreen)
+![Coverage](https://img.shields.io/badge/Coverage-98.38%25-brightgreen)
 
 | Metric | Total | Covered | Percentage |
 | :--- | :---: | :---: | :---: |
-| **Lines** | 1510 | 1493 | 98.87% |
-| **Statements** | 1647 | 1601 | 97.2% |
-| **Functions** | 205 | 197 | 96.09% |
-| **Branches** | 786 | 681 | 86.64% |
+| **Lines** | 1675 | 1648 | 98.38% |
+| **Statements** | 1833 | 1768 | 96.45% |
+| **Functions** | 229 | 218 | 95.19% |
+| **Branches** | 902 | 785 | 87.02% |
 <!-- COVERAGE_END -->
 
 ## Quick Start
