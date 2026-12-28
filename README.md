@@ -29,14 +29,14 @@ ships an optional self-hosted backend (TypeScript + Express + SQLite, Docker-rea
 <!-- LIVE_DEMO_START -->
 🚀 **Live site:** https://charles2ke.github.io/Basa/
 
-**Latest deployment run:** https://github.com/charles2ke/Basa/actions/runs/52246908893
+**Latest deployment run:** https://github.com/charles2ke/Basa/actions/runs/52252463582
 <!-- LIVE_DEMO_END -->
 
 ## CI/CD Status
 <!-- BUILD_STATUS_START -->
 ![Build Status](https://github.com/charles2ke/basa/actions/workflows/ci.yml/badge.svg)
 
-**Last Automated Update:** Mon, 28 Dec 2026 07:30:12 GMT
+**Last Automated Update:** Mon, 28 Dec 2026 08:03:35 GMT
 <!-- BUILD_STATUS_END -->
 
 ## Test Coverage Metrics
