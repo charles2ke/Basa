@@ -414,7 +414,8 @@
     async function showNotification(message) {
         const options = { body: message.body, tag: message.tag, icon: 'icon.svg' };
         const registration = await root.navigator.serviceWorker.getRegistration();
-        if (registration && registration.active) return registration.showNotification(message.title, options);
+        // Right after opting in the worker is still starting; Android only allows notifications through it
+        if (registration) return (await root.navigator.serviceWorker.ready).showNotification(message.title, options);
         return new root.Notification(message.title, options);
     }
 

@@ -738,6 +738,36 @@ describe('BasaDB sync with the Basa API server', () => {
     expect(put).not.toHaveBeenCalled();
   });
 
+  test('a dose taken on either device stays taken, even when the server copy is newer', async () => {
+    window.BasaCare = require('../../care.js');
+    addApiMeta();
+    window.PouchDB = createPouchMock({});
+    const routine = { id: 1 };
+    const mine = window.BasaCare.recordTake({}, '2026-10-01', routine, { at: '2026-10-01T08:00:00.000Z', by: 'A' });
+    const theirs = window.BasaCare.recordTake({}, '2026-10-02', routine, { at: '2026-10-02T08:00:00.000Z', by: 'B' });
+    window.localStorage.setItem('basa_doseLog', JSON.stringify(mine));
+    window.localStorage.setItem('basa__meta', JSON.stringify({ doseLog: '2026-10-01T08:00:00.000Z' }));
+    window.localStorage.setItem('basa__apiSynced', '2026-10-01T08:00:00.000Z');
+    mockServer({ doseLog: { value: theirs, updatedAt: '2026-10-02T08:00:00.000Z' } });
+
+    const data = await loadDb().hydrate();
+    const taken = (log) => ['2026-10-01', '2026-10-02'].map((date) => window.BasaCare.isDoseTaken(routine, date, log));
+    expect(taken(data.doseLog)).toEqual([true, true]);
+    // The server only had one of them, so the merged log goes back
+    const sent = puts();
+    expect(sent).toHaveLength(1);
+    expect(taken(sent[0][1].value)).toEqual([true, true]);
+    delete window.BasaCare;
+  });
+
+  test('request() stays silent without a server and reports an unreachable one as null', async () => {
+    await expect(loadDb().request('push')).resolves.toBeNull();
+    expect(window.fetch).not.toHaveBeenCalled();
+    addApiMeta();
+    window.fetch = jest.fn(() => Promise.reject(new Error('offline')));
+    await expect(loadDb().request('push')).resolves.toBeNull();
+  });
+
   test('re-saving an unchanged value does not make a stale copy look newer than the server', async () => {
     addApiMeta();
     window.PouchDB = createPouchMock({});
