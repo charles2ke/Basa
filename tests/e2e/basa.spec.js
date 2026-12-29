@@ -223,7 +223,7 @@ test.describe("basa - Parent Care & Safety Hub E2E Tests", () => {
     await page.selectOption("#vault-category", "Lab Report");
     
     // Trigger mock encryption upload
-    await page.click("text=Upload & Encrypt File");
+    await page.click("text=Save Record");
 
     // Check record is listed inside archive grid
     const vaultGrid = page.locator("#vault-grid");

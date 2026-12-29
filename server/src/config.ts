@@ -1,6 +1,14 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export interface PushConfig {
+    subject: string;
+    publicKey: string;
+    privateKey: string;
+    /** Extra push service hosts accepted besides the browser vendors' own. */
+    allowedHosts: string[];
+}
+
 export interface Config {
     host: string;
     port: number;
@@ -15,6 +23,8 @@ export interface Config {
     /** Requests allowed per client per minute on /api. */
     rateLimitPerMinute: number;
     logLevel: string;
+    /** Web Push (VAPID) keys - null keeps push reminders switched off. */
+    push: PushConfig | null;
 }
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -22,6 +32,19 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 function toPositiveInt(value: string | undefined, fallback: number): number {
     const parsed = Number.parseInt(value ?? '', 10);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function loadPushConfig(env: NodeJS.ProcessEnv): PushConfig | null {
+    if (!env.VAPID_PUBLIC_KEY && !env.VAPID_PRIVATE_KEY) return null;
+    if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !/^(mailto:|https:)/.test(env.VAPID_SUBJECT ?? '')) {
+        throw new Error('Push reminders need VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT (a mailto: or https: contact)');
+    }
+    return {
+        subject: env.VAPID_SUBJECT as string,
+        publicKey: env.VAPID_PUBLIC_KEY,
+        privateKey: env.VAPID_PRIVATE_KEY,
+        allowedHosts: (env.BASA_PUSH_HOSTS ?? '').split(',').map((host) => host.trim().toLowerCase()).filter(Boolean)
+    };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -33,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         staticDir: env.BASA_STATIC_DIR === '' ? null : (env.BASA_STATIC_DIR || repoRoot),
         bodyLimit: env.BASA_BODY_LIMIT || '5mb',
         rateLimitPerMinute: toPositiveInt(env.BASA_RATE_LIMIT, 300),
-        logLevel: env.LOG_LEVEL || 'info'
+        logLevel: env.LOG_LEVEL || 'info',
+        push: loadPushConfig(env)
     };
 }

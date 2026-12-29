@@ -9,6 +9,7 @@ import { pinoHttp } from 'pino-http';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import type { Config } from './config.ts';
+import { endpointSchema, isAllowedPushEndpoint, PushScheduler, subscriptionSchema } from './push.ts';
 import type { CollectionStore } from './store.ts';
 
 /** Collection keys mirror the localStorage/PouchDB keys used by db.js. */
@@ -22,6 +23,11 @@ const putBodySchema = z.object({
 /** Frontend files the server is allowed to hand out - nothing else in the repo is exposed. */
 const STATIC_FILES = new Map<string, string>([
     ['/app.js', 'app.js'],
+    ['/care.js', 'care.js'],
+    ['/care-ui.js', 'care-ui.js'],
+    ['/icon.svg', 'icon.svg'],
+    ['/manifest.webmanifest', 'manifest.webmanifest'],
+    ['/sw.js', 'sw.js'],
     ['/db.js', 'db.js'],
     ['/i18n.js', 'i18n.js'],
     ['/styles.css', 'styles.css'],
@@ -71,9 +77,10 @@ export interface AppDependencies {
     config: Config;
     store: CollectionStore;
     logger: Logger;
+    push?: PushScheduler;
 }
 
-export function createApp({ config, store, logger }: AppDependencies): express.Express {
+export function createApp({ config, store, logger, push = new PushScheduler({ config, store, logger }) }: AppDependencies): express.Express {
     const app = express();
     app.disable('x-powered-by');
     app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
@@ -129,6 +136,38 @@ export function createApp({ config, store, logger }: AppDependencies): express.E
         const key = collectionKeySchema.safeParse(req.params.key);
         if (!key.success) return void res.status(400).json({ error: 'invalid collection key' });
         res.status(store.delete(key.data) ? 204 : 404).end();
+    });
+
+    // Public key the browser needs to subscribe, and who can currently receive missed-dose alerts
+    v1.get('/push', (_req, res) => {
+        res.json({
+            publicKey: config.push?.publicKey ?? null,
+            contacts: [...new Set(store.subscriptions().filter((s) => s.escalations).map((s) => s.person))]
+        });
+    });
+
+    v1.put('/push/subscription', (req, res) => {
+        if (!config.push) return void res.status(503).json({ error: 'push is not configured' });
+        const body = subscriptionSchema.safeParse(req.body);
+        if (!body.success) return void res.status(400).json({ error: 'invalid body', issues: z.flattenError(body.error).fieldErrors });
+        const { subscription, ...preferences } = body.data;
+        if (!isAllowedPushEndpoint(subscription.endpoint, config.push.allowedHosts)) return void res.status(400).json({ error: 'unknown push service' });
+        if (!push.canSubscribe(subscription.endpoint)) return void res.status(409).json({ error: 'too many subscriptions' });
+        store.saveSubscription({ endpoint: subscription.endpoint, ...subscription.keys, ...preferences });
+        res.status(204).end();
+    });
+
+    v1.delete('/push/subscription', (req, res) => {
+        const body = endpointSchema.safeParse(req.body);
+        if (!body.success) return void res.status(400).json({ error: 'invalid body' });
+        store.deleteSubscription(body.data.endpoint);
+        res.status(204).end();
+    });
+
+    v1.post('/push/test', (req, res, next) => {
+        const body = endpointSchema.safeParse(req.body);
+        if (!body.success) return void res.status(400).json({ error: 'invalid body' });
+        push.test(body.data.endpoint).then((sent) => { res.status(sent ? 204 : 502).end(); }, next);
     });
 
     api.use('/v1', v1);

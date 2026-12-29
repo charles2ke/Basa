@@ -14,7 +14,7 @@ COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY server/src ./src
-COPY index.html app.js db.js i18n.js styles.css /app/
+COPY index.html app.js care.js care-ui.js db.js i18n.js sw.js styles.css manifest.webmanifest icon.svg /app/
 COPY vendor/pouchdb.min.js vendor/tailwind.min.css /app/vendor/
 
 RUN mkdir -p /data && chown node:node /data

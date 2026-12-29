@@ -26,6 +26,8 @@ describe('Basa Dashboard Unit Tests', () => {
       delete window[prop];
     });
 
+    window.BasaCare = require('../../care.js');
+
     // 3. Mock unsupported browser APIs in JSDOM
     window.scrollTo = jest.fn();
     window.alert = jest.fn();

@@ -339,9 +339,15 @@
         }
     }
 
+    function mergeableCollection(key) {
+        return !!(global.BasaCare && global.BasaCare.isMergeable(key));
+    }
+
     // Merge the server copy into `data`. On a device's first sync the server
     // wins; afterwards the newest `updatedAt` wins and newer local documents
     // (e.g. written while offline) are pushed back to the server.
+    // Collections with their own merge rule (doses taken, help requests, ...)
+    // keep the changes of both sides whatever the timestamps say.
     function mergeRemote(data, onlyChanges) {
         if (!apiBase()) return Promise.resolve(data);
         const credential = apiCredential();
@@ -351,12 +357,28 @@
             const meta = readMeta();
             const pushes = [];
             const remotePushes = [];
+            const mergedPushes = [];
             Object.keys(remote).forEach((key) => {
                 const doc = remote[key];
                 if (!doc || typeof doc.updatedAt !== 'string' || !('value' in doc)) return;
                 remoteSnapshot[key] = JSON.stringify(doc.value);
                 const localTimestamp = meta[key];
                 const currentMirror = readMirror(key);
+                if (mergeableCollection(key)) {
+                    const care = global.BasaCare;
+                    const local = BasaDB.get(key, undefined);
+                    const merged = care.mergeCollection(key, local, doc.value);
+                    const newest = localTimestamp > doc.updatedAt ? localTimestamp : doc.updatedAt;
+                    const changedHere = care.serialise(merged) !== care.serialise(local);
+                    if (changedHere) {
+                        writeMirror(key, JSON.stringify(merged));
+                        writeMeta(key, newest);
+                        pushes.push(persist(key, merged, newest));
+                    }
+                    if (changedHere || !onlyChanges) data[key] = merged;
+                    if (care.serialise(merged) !== care.serialise(doc.value)) mergedPushes.push([key, merged, newest]);
+                    return;
+                }
                 const sameValue = mirrorMatchesValue(currentMirror, doc.value, JSON.stringify(doc.value));
                 if (!firstSync && localTimestamp && localTimestamp > doc.updatedAt) return;
                 if (localTimestamp === doc.updatedAt && sameValue) {
@@ -371,9 +393,10 @@
                 pushes.push(persist(key, doc.value, doc.updatedAt));
             });
             remoteReady = true;
+            mergedPushes.forEach(([key, value, timestamp]) => remotePushes.push(pushRemote(key, value, timestamp)));
             Object.keys(meta).forEach((key) => {
                 const doc = remote[key];
-                if (doc && typeof doc.updatedAt === 'string' && (firstSync || doc.updatedAt >= meta[key])) return;
+                if (doc && typeof doc.updatedAt === 'string' && (firstSync || mergeableCollection(key) || doc.updatedAt >= meta[key])) return;
                 const raw = readMirror(key);
                 if (raw === null || raw === undefined) return;
                 let value;
@@ -511,6 +534,24 @@
             } catch (err) {
                 return knownStoredApiToken;
             }
+        },
+
+        /**
+         * Call another endpoint of the Basa API with the current credential.
+         * Resolves with the Response, or null when the page is not served by
+         * the API, the token is locked or the server cannot be reached.
+         */
+        request(path, options) {
+            const base = apiBase();
+            if (!base || apiTokenLocked()) return Promise.resolve(null);
+            const settings = options || {};
+            return Promise.resolve()
+                .then(() => global.fetch(`${base}/${path}`, {
+                    method: settings.method || 'GET',
+                    headers: apiHeaders(),
+                    body: settings.body === undefined ? undefined : JSON.stringify(settings.body)
+                }))
+                .catch(() => null);
         },
 
         /** Result of the latest server sync: { status, lastSyncedAt }. */
