@@ -1,5 +1,7 @@
 # Basa
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 **Home, Ghar, Bari** - an elder care circle dashboard for families looking after an ageing parent.
 
 Basa is a single-page, offline-first web app: no server, no account and care records stay on the
