@@ -11,6 +11,9 @@ const TABS = [
   "wellness",
   "setup-parent",
   "setup-child",
+  "circle",
+  "reports",
+  "settings",
 ];
 
 /** The main navigation sits behind the hamburger menu on every viewport. */

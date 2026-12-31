@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 describe('Basa Dashboard Unit Tests', () => {
   beforeEach(() => {
@@ -25,6 +26,8 @@ describe('Basa Dashboard Unit Tests', () => {
     props.forEach(prop => {
       delete window[prop];
     });
+
+    window.BasaCare = require('../../care.js');
 
     // 3. Mock unsupported browser APIs in JSDOM
     window.scrollTo = jest.fn();
@@ -77,6 +80,140 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(document.getElementById('btn-quick-sos')).not.toBeNull();
   });
 
+  test('persists undated legacy completions once, even without later edits', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-05-01T10:00:00Z'));
+    const routines = [
+      { id: 1, name: 'Legacy pill', time: '08:00', category: 'medication', completed: true, completedTime: '08:05' },
+      { id: 2, name: 'Undone pill', time: '08:00', category: 'medication', completed: true, completedTime: '08:05' },
+      { id: 3, name: 'Pending pill', time: '08:00', category: 'medication', completed: false }
+    ];
+    localStorage.setItem('basa_routines', JSON.stringify(routines));
+    localStorage.setItem('basa_careSettings', JSON.stringify({ timeZone: 'UTC' }));
+    localStorage.setItem('basa_emergencyLocation', JSON.stringify({ countryCode: 'US', source: 'manual' }));
+    localStorage.setItem('basa_doseLog', JSON.stringify({
+      '2026-05-01|2': { takes: {}, undone: {} }
+    }));
+
+    require('../../app.js');
+    let saved = JSON.parse(localStorage.getItem('basa_routines'));
+    expect(saved[0]).toMatchObject({ completed: true, completedOn: '2026-05-01' });
+    expect(saved[1].completed).toBe(false);
+    expect(saved[2].completed).toBe(false);
+
+    window.updateUI();
+    expect(JSON.parse(localStorage.getItem('basa_routines'))).toEqual(saved);
+
+    jest.setSystemTime(new Date('2026-05-02T10:00:00Z'));
+    jest.resetModules();
+    require('../../app.js');
+    expect(window.state.routines.every(routine => !routine.completed)).toBe(true);
+    expect(window.getDueReminders().overdue.some(reminder => reminder.id === 1)).toBe(true);
+    saved = JSON.parse(localStorage.getItem('basa_routines'));
+    expect(saved[0].completedOn).toBe('2026-05-01');
+  });
+
+  test.each([1, 2])('two live tabs reconcile concurrent dose-log writes for routine %i', (otherRoutineId) => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-16T13:00:00Z'));
+    const values = new Map([
+      ['basa_careSettings', JSON.stringify({ timeZone: 'UTC' })]
+    ]);
+    const tabs = [];
+    const events = [];
+    const writes = [];
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../../app.js'), 'utf8');
+    const careSource = fs.readFileSync(path.resolve(__dirname, '../../care.js'), 'utf8');
+    const html = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
+    const openTab = () => {
+      const eventTarget = new EventTarget();
+      const tabDocument = document.implementation.createHTMLDocument();
+      tabDocument.documentElement.innerHTML = html;
+      const tab = {
+        document: tabDocument,
+        Date,
+        NodeFilter,
+        console,
+        Event,
+        scrollTo: jest.fn(),
+        setTimeout: jest.fn(),
+        clearTimeout: jest.fn(),
+        setInterval: jest.fn(),
+        clearInterval: jest.fn(),
+        addEventListener: eventTarget.addEventListener.bind(eventTarget),
+        removeEventListener: eventTarget.removeEventListener.bind(eventTarget),
+        dispatchEvent: eventTarget.dispatchEvent.bind(eventTarget)
+      };
+      tab.window = tab;
+      tab.localStorage = {
+        staleDoseRead: false,
+        getItem(key) {
+          if (key === 'basa_doseLog' && this.staleDoseRead) {
+            this.staleDoseRead = false;
+            return '{}';
+          }
+          return values.has(key) ? values.get(key) : null;
+        },
+        setItem(key, value) {
+          const oldValue = values.get(key) || null;
+          const newValue = String(value);
+          values.set(key, newValue);
+          if (key === 'basa_doseLog' && oldValue !== newValue) {
+            writes.push(newValue);
+            tabs.filter(other => other !== tab).forEach(target => {
+              events.push({ target, oldValue, newValue });
+            });
+          }
+        }
+      };
+      vm.runInNewContext(`${careSource}\n${appSource}`, tab);
+      tabs.push(tab);
+      return tab;
+    };
+    const tabA = openTab();
+    const tabB = openTab();
+    events.length = 0;
+    writes.length = 0;
+    expect(tabA.state).not.toBe(tabB.state);
+    expect(tabA.document).not.toBe(tabB.document);
+    expect(tabA.BasaDB).toBeUndefined();
+    expect(tabB.BasaDB).toBeUndefined();
+
+    // Both tabs read the pre-write snapshot before either receives a storage event.
+    tabA.localStorage.staleDoseRead = true;
+    tabB.localStorage.staleDoseRead = true;
+    tabA.toggleRoutineComplete(1);
+    tabB.toggleRoutineComplete(otherRoutineId);
+    const care = tabA.BasaCare;
+    const expected = care.mergeCollection('doseLog', tabA.state.doseLog, tabB.state.doseLog);
+    expect(care.serialise(JSON.parse(values.get('basa_doseLog')))).not.toBe(care.serialise(expected));
+
+    let delivered = 0;
+    while (events.length && delivered < 20) {
+      const { target, oldValue, newValue } = events.shift();
+      target.dispatchEvent(new StorageEvent('storage', { key: 'basa_doseLog', oldValue, newValue }));
+      delivered++;
+    }
+    expect(events).toHaveLength(0);
+    expect(care.serialise(JSON.parse(values.get('basa_doseLog')))).toBe(care.serialise(expected));
+    for (const tab of tabs) {
+      expect(care.serialise(tab.state.doseLog)).toBe(care.serialise(expected));
+      for (const id of new Set([1, otherRoutineId])) {
+        const routine = tab.state.routines.find(item => item.id === id);
+        expect(routine.completed).toBe(true);
+        expect(tab.document.getElementById('scheduler-history-log').textContent).toContain(routine.name);
+      }
+    }
+    if (otherRoutineId === 1) {
+      expect(Object.keys(expected['2026-09-16|1'].takes)).toHaveLength(2);
+    }
+
+    const settledWrites = writes.length;
+    tabs.forEach(tab => tab.dispatchEvent(new StorageEvent('storage', {
+      key: 'basa_doseLog', newValue: JSON.stringify(expected)
+    })));
+    expect(writes).toHaveLength(settledWrites);
+    expect(events).toHaveLength(0);
+  });
+
   test('loads state from localStorage if available', () => {
     const customRoutines = [{ id: 99, name: "Test Medication", time: "09:00", category: "medication", dosage: "1 pill", completed: false }];
     const customVitals = [{ date: "2026-08-22", systolic: 120, diastolic: 80, pulse: 70, glucose: 90, temp: 36.6 }];
@@ -114,6 +251,17 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(window.state.geofence.logs[0].event).toBe("Custom Geo Log");
     expect(window.state.viewMode).toBe('parent');
     expect(window.state.iotMode).toBe('anomaly');
+  });
+
+  test('sample vital labels use a snapshot independent of the live readings', () => {
+    require('../../app.js');
+
+    window.state.vitals[0].systolic = 999;
+    window.updateUI();
+
+    const rows = [...document.querySelectorAll('#vitals-history-tbody tr')];
+    expect(rows[0].textContent).not.toContain('Sample');
+    expect(rows[1].textContent).toContain('Sample');
   });
 
   test('tab switching logic works', () => {
@@ -214,6 +362,74 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(added).toBeDefined();
     expect(added.category).toBe('therapy');
     expect(added.dosage).toBe('Test routine details');
+  });
+
+  test('new routines start tomorrow when their scheduled time has passed in the care time zone', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-03-10T18:00:00Z'));
+    window.localStorage.setItem('basa_careSettings', JSON.stringify({ timeZone: 'America/Los_Angeles' }));
+    require('../../app.js');
+
+    document.getElementById('routine-name').value = 'Past routine';
+    document.getElementById('routine-time').value = '10:59';
+    document.getElementById('routine-form').dispatchEvent(new Event('submit'));
+    const past = window.state.routines.find(r => r.name === 'Past routine');
+    expect(past.startDate).toBe('2026-03-11');
+    const reminders = window.getDueReminders(new Date('2026-03-10T18:00:00Z'));
+    expect(reminders.overdue.some(r => r.id === past.id)).toBe(false);
+    expect(reminders.dueSoon.some(r => r.id === past.id)).toBe(false);
+
+    document.getElementById('routine-name').value = 'Upcoming routine';
+    document.getElementById('routine-time').value = '12:00';
+    document.getElementById('routine-form').dispatchEvent(new Event('submit'));
+    const upcoming = window.state.routines.find(r => r.name === 'Upcoming routine');
+    expect(upcoming.startDate).toBe('2026-03-10');
+  });
+
+  test('removing before the scheduled time archives without counting today and keeps backups', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-16T10:00:00Z'));
+    window.localStorage.setItem('basa_careSettings', JSON.stringify({ timeZone: 'UTC' }));
+    window.localStorage.setItem('basa_routines', JSON.stringify([
+      { id: 77, name: 'Future pill', time: '11:00', category: 'medication', dosage: '1 tab', completed: false, startDate: '2026-09-16' }
+    ]));
+    require('../../app.js');
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+
+    expect(window.removeRoutine(77)).toBe(true);
+
+    const archived = window.state.routines[0];
+    expect(archived).toMatchObject({ archived: true, endDate: '2026-09-15' });
+    expect(document.getElementById('scheduler-items-container').textContent).not.toContain('Future pill');
+    expect(document.getElementById('overview-routine-list').textContent).not.toContain('Future pill');
+    expect(window.getDueReminders(new Date('2026-09-16T10:00:00Z')).overdue).toHaveLength(0);
+    expect(window.getDueReminders(new Date('2026-09-16T10:00:00Z')).dueSoon).toHaveLength(0);
+
+    window.toggleRoutineComplete(77);
+    expect(archived.completed).toBe(false);
+    expect(window.state.doseLog).toEqual({});
+    expect(window.buildBackup().data.routines).toContainEqual(expect.objectContaining({
+      id: 77, archived: true, endDate: '2026-09-15'
+    }));
+  });
+
+  test('archiving after a dose keeps the taken dose in history through today', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-16T12:00:00Z'));
+    window.localStorage.setItem('basa_careSettings', JSON.stringify({ timeZone: 'UTC' }));
+    window.localStorage.setItem('basa_routines', JSON.stringify([
+      { id: 78, name: 'Morning pill', time: '08:00', category: 'medication', dosage: '1 tab', completed: false, startDate: '2026-09-01' }
+    ]));
+    require('../../app.js');
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+
+    window.toggleRoutineComplete(78);
+    const doseKey = window.BasaCare.doseKey('2026-09-16', 78);
+    expect(window.state.doseLog[doseKey]).toBeDefined();
+    expect(window.removeRoutine(78)).toBe(true);
+
+    expect(window.state.routines[0]).toMatchObject({ archived: true, endDate: '2026-09-16', completed: true });
+    expect(window.state.doseLog[doseKey]).toBeDefined();
+    expect(window.buildBackup().data.routines).toContainEqual(expect.objectContaining({
+      id: 78, archived: true, endDate: '2026-09-16'
+    }));
   });
 
   test('toggling routine completion', () => {
@@ -685,6 +901,21 @@ describe('Basa Dashboard Unit Tests', () => {
     firstCircle.dispatchEvent(new Event('mouseout'));
     expect(firstCircle.getAttribute('r')).toBe('5');
     expect(tooltip.classList.contains('hidden')).toBe(true);
+  });
+
+  test('chart points visibly identify simulated vitals and label their tooltip', () => {
+    require('../../app.js');
+    window.state.vitals = [
+      { date: '2026-09-15', systolic: 120, diastolic: 80, pulse: 70, glucose: 95, temp: 36.6 },
+      { date: '2026-09-16', systolic: 130, diastolic: 82, pulse: 75, glucose: 100, temp: 36.7, source: 'Garmin' }
+    ];
+
+    window.renderVitalsChart('bp');
+    const circles = [...document.querySelectorAll('#vitals-svg-canvas circle')];
+    expect(circles.map(circle => circle.getAttribute('data-simulated'))).toEqual(['false', 'true']);
+    expect(circles[1].getAttribute('stroke')).toBe('#d97706');
+    circles[1].dispatchEvent(new MouseEvent('mouseover', { clientX: 100, clientY: 100 }));
+    expect(document.getElementById('chart-tooltip').textContent).toContain('[Simulated] 2026-09-16');
   });
 
   test('coverage extension tests for empty states and edge cases', () => {
@@ -1558,6 +1789,8 @@ describe('Basa Dashboard Unit Tests', () => {
     require('../../app.js');
     const status = document.getElementById('server-sync-status');
     const passphrase = document.getElementById('api-token-passphrase');
+    const unlockedEvent = jest.fn();
+    window.addEventListener('basa-token-unlocked', unlockedEvent);
     expect(status.textContent).toBe('Token locked. Unlock it to sync.');
     window.setLanguage('bn');
     expect(status.textContent).toBe('টোকেন লক করা আছে। সিঙ্ক করতে আনলক করুন।');
@@ -1573,11 +1806,14 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(window.BasaDB.sync).not.toHaveBeenCalled();
     expect(document.getElementById('toast-container').textContent).toContain('Could not unlock token.');
     expect(status.textContent).toBe('Token locked. Unlock it to sync.');
+    expect(unlockedEvent).not.toHaveBeenCalled();
 
     await expect(window.unlockApiToken('correct')).resolves.toBe(true);
     expect(window.BasaDB.sync).toHaveBeenCalledTimes(1);
     expect(window.BasaDB.sync).toHaveBeenCalledWith({ afterCurrent: true });
     expect(status.textContent).toBe('Synced with the Basa server.');
+    expect(unlockedEvent).toHaveBeenCalledTimes(1);
+    window.removeEventListener('basa-token-unlocked', unlockedEvent);
     delete window.BasaDB;
   });
 
@@ -1663,6 +1899,27 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(window.state.vitals.length).toBe(1);
     expect(window.state.vitals[0].glucose).toBeGreaterThan(0);
     expect(document.getElementById('wearable-status-googlefit').textContent).toContain('last sync');
+  });
+
+  test('wearable sync does not evict real readings to keep the vitals limit', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-16T10:00:00Z'));
+    const realVitals = Array.from({ length: 10 }, (_, index) => ({
+      date: `2026-09-${String(index + 1).padStart(2, '0')}`,
+      systolic: 120 + index,
+      diastolic: 80,
+      pulse: 70,
+      glucose: 95,
+      temp: 36.6
+    }));
+    window.localStorage.setItem('basa_vitals', JSON.stringify(realVitals));
+    require('../../app.js');
+
+    window.toggleWearableConnection('googlefit');
+    window.syncWearables();
+
+    expect(window.state.vitals).toHaveLength(10);
+    expect(window.state.vitals.map(v => v.date)).toEqual(realVitals.map(v => v.date));
+    expect(window.state.vitals.every(v => !v.source)).toBe(true);
   });
 
   test('stored wearable connections are restored on load', () => {

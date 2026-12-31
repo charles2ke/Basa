@@ -1,6 +1,11 @@
 const path = require('path');
+const fs = require('fs');
+const vm = require('vm');
 const { webcrypto } = require('node:crypto');
 const { TextEncoder, TextDecoder } = require('node:util');
+if (typeof global.TextEncoder === 'undefined') global.TextEncoder = TextEncoder;
+if (typeof global.TextDecoder === 'undefined') global.TextDecoder = TextDecoder;
+const { JSDOM } = require('jsdom');
 
 beforeEach(() => {
   Object.defineProperty(window, 'crypto', { configurable: true, value: webcrypto });
@@ -360,6 +365,40 @@ describe('BasaDB encrypted API token', () => {
     expect(db.get('careNotes', [])).toEqual([]);
     expect(window.localStorage.getItem('basa__apiSynced')).toBeNull();
     expect(window.localStorage.getItem('basa__meta')).toBeNull();
+  });
+
+  test('request discards a response fetched with credentials that changed while it was queued', async () => {
+    const db = loadDb();
+    await db.setApiToken('old-token', passphrase);
+    let release;
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    window.fetch = jest.fn(() => {
+      markStarted();
+      return new Promise((resolve) => { release = resolve; });
+    });
+
+    const request = db.request('status');
+    await started;
+    expect(window.fetch.mock.calls[0][1].headers.Authorization).toBe(['Bearer', 'old-token'].join(' '));
+    await db.setApiToken('new-token', passphrase);
+    release({ ok: true, status: 200 });
+
+    await expect(request).resolves.toBeNull();
+    expect(window.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('request skips a queued fetch after its credential snapshot is superseded', async () => {
+    const db = loadDb();
+    await db.setApiToken('old-token', passphrase);
+    window.fetch = jest.fn(() => Promise.resolve({ ok: true, status: 200 }));
+
+    const request = db.request('status');
+    const update = db.setApiToken('new-token', passphrase);
+
+    await expect(request).resolves.toBeNull();
+    await expect(update).resolves.toBe(true);
+    expect(window.fetch).not.toHaveBeenCalled();
   });
 
   test('ordinary sync calls share a single request and afterCurrent starts normally when idle', async () => {
@@ -736,6 +775,243 @@ describe('BasaDB sync with the Basa API server', () => {
 
     await expect(db.hydrate()).resolves.toEqual({ careNotes: ['same'] });
     expect(put).not.toHaveBeenCalled();
+  });
+
+  test('a dose taken on either device stays taken, even when the server copy is newer', async () => {
+    window.BasaCare = require('../../care.js');
+    addApiMeta();
+    window.PouchDB = createPouchMock({});
+    const routine = { id: 1 };
+    const mine = window.BasaCare.recordTake({}, '2026-10-01', routine, { at: '2026-10-01T08:00:00.000Z', by: 'A' });
+    const theirs = window.BasaCare.recordTake({}, '2026-10-02', routine, { at: '2026-10-02T08:00:00.000Z', by: 'B' });
+    window.localStorage.setItem('basa_doseLog', JSON.stringify(mine));
+    window.localStorage.setItem('basa__meta', JSON.stringify({ doseLog: '2026-10-01T08:00:00.000Z' }));
+    window.localStorage.setItem('basa__apiSynced', '2026-10-01T08:00:00.000Z');
+    mockServer({ doseLog: { value: theirs, updatedAt: '2026-10-02T08:00:00.000Z' } });
+
+    const data = await loadDb().hydrate();
+    const taken = (log) => ['2026-10-01', '2026-10-02'].map((date) => window.BasaCare.isDoseTaken(routine, date, log));
+    expect(taken(data.doseLog)).toEqual([true, true]);
+    // The server only had one of them, so the merged log goes back
+    const sent = puts();
+    expect(sent).toHaveLength(1);
+    expect(taken(sent[0][1].value)).toEqual([true, true]);
+    delete window.BasaCare;
+  });
+
+  test('PouchDB hydration merges dose-log entries with the current local mirror', async () => {
+    window.BasaCare = require('../../care.js');
+    const care = window.BasaCare;
+    const routine = { id: 1, name: 'Medicine' };
+    const local = care.recordTake({}, '2026-12-30', routine, { at: '2026-12-30T08:00:00.000Z', by: 'A' });
+    const stored = care.recordTake({}, '2026-12-31', routine, { at: '2026-12-31T08:00:00.000Z', by: 'B' });
+    const store = { basa_doseLog: { _id: 'basa_doseLog', value: stored, updatedAt: '2026-12-31T08:00:00.000Z' } };
+    window.PouchDB = createPouchMock(store);
+    window.localStorage.setItem('basa_doseLog', JSON.stringify(local));
+    window.localStorage.setItem('basa__meta', JSON.stringify({ doseLog: '2026-12-31T08:00:00.000Z' }));
+
+    const data = await loadDb().hydrate();
+
+    expect(Object.keys(data.doseLog).sort()).toEqual(['2026-12-30|1', '2026-12-31|1']);
+    expect(Object.keys(JSON.parse(window.localStorage.getItem('basa_doseLog'))).sort())
+      .toEqual(['2026-12-30|1', '2026-12-31|1']);
+    expect(Object.keys(store.basa_doseLog.value).sort()).toEqual(['2026-12-30|1', '2026-12-31|1']);
+    delete window.BasaCare;
+  });
+
+  test('dose-log saves preserve existing mirror and PouchDB entries and retry conflicts', async () => {
+    window.BasaCare = require('../../care.js');
+    const care = window.BasaCare;
+    const routine = { id: 1, name: 'Medicine' };
+    const mine = care.recordTake({}, '2026-12-29', routine, { at: '2026-12-29T08:00:00.000Z', by: 'A' });
+    const concurrent = care.recordTake({}, '2026-12-30', routine, { at: '2026-12-30T08:00:00.000Z', by: 'B' });
+    const stored = care.recordTake({}, '2026-12-31', routine, { at: '2026-12-31T08:00:00.000Z', by: 'C' });
+    const winner = care.recordTake({}, '2026-12-28', routine, { at: '2026-12-28T08:00:00.000Z', by: 'D' });
+    const store = {
+      basa_doseLog: { _id: 'basa_doseLog', value: stored, updatedAt: '2026-12-31T08:00:00.000Z', _rev: '1-stored' }
+    };
+    let injectConflict = true;
+    window.PouchDB = function () {
+      this.get = (id) => store[id] ? Promise.resolve(store[id]) : Promise.reject(new Error('missing'));
+      this.put = (doc) => {
+        if (injectConflict) {
+          injectConflict = false;
+          store[doc._id] = Object.assign({}, store[doc._id], {
+            value: care.mergeCollection('doseLog', store[doc._id].value, winner),
+            _rev: '2-concurrent'
+          });
+          return Promise.reject(Object.assign(new Error('conflict'), { status: 409 }));
+        }
+        store[doc._id] = Object.assign({}, doc, { _rev: '3-saved' });
+        return Promise.resolve({ ok: true });
+      };
+      this.allDocs = () => Promise.resolve({ rows: [] });
+    };
+    window.localStorage.setItem('basa_doseLog', JSON.stringify(mine));
+    window.localStorage.setItem('basa__meta', JSON.stringify({ doseLog: '2026-12-29T08:00:00.000Z' }));
+    const db = loadDb();
+
+    await expect(db.set('doseLog', care.mergeCollection('doseLog', mine, concurrent))).resolves.toBe(true);
+
+    const expectedKeys = ['2026-12-28|1', '2026-12-29|1', '2026-12-30|1', '2026-12-31|1'];
+    expect(Object.keys(store.basa_doseLog.value).sort()).toEqual(expectedKeys);
+    expect(Object.keys(db.get('doseLog', {})).sort()).toEqual(expectedKeys);
+    expect(Date.parse(store.basa_doseLog.updatedAt)).toBeGreaterThanOrEqual(Date.parse('2026-12-31T08:00:00.000Z'));
+    delete window.BasaCare;
+  });
+
+  test('independent tabs merge concurrent dose-log writes in localStorage-only mode', async () => {
+    const care = require('../../care.js');
+    const values = new Map();
+    const sharedStorage = {
+      getItem: (key) => values.has(key) ? values.get(key) : null,
+      setItem: (key, value) => values.set(key, String(value)),
+      removeItem: (key) => values.delete(key),
+      clear: () => values.clear()
+    };
+    const source = fs.readFileSync(path.resolve(__dirname, '../../db.js'), 'utf8');
+    const openTab = () => {
+      const tabWindow = { localStorage: sharedStorage, BasaCare: care };
+      vm.runInNewContext(source, { window: tabWindow });
+      return tabWindow.BasaDB;
+    };
+    const tabA = openTab();
+    const tabB = openTab();
+    const logA = { '2026-12-30|1': { name: 'Medicine', time: '08:00', category: '', takes: { a1: { at: '2026-12-30T08:00:00.000Z', by: 'A' } }, undone: {} } };
+    const logB = { '2026-12-31|1': { name: 'Medicine', time: '08:00', category: '', takes: { b1: { at: '2026-12-31T08:00:00.000Z', by: 'B' } }, undone: {} } };
+
+    expect(tabA).not.toBe(tabB);
+    expect(tabA.isAvailable()).toBe(false);
+    expect(tabB.isAvailable()).toBe(false);
+    const writeA = tabA.set('doseLog', logA);
+    const writeB = tabB.set('doseLog', logB);
+    await Promise.all([writeA, writeB]);
+
+    const expected = ['2026-12-30|1', '2026-12-31|1'];
+    expect(Object.keys(tabA.get('doseLog', {})).sort()).toEqual(expected);
+    expect(Object.keys(tabB.get('doseLog', {})).sort()).toEqual(expected);
+    expect(Object.keys(JSON.parse(sharedStorage.getItem('basa_doseLog'))).sort()).toEqual(expected);
+  });
+
+  test('two live app tabs reconcile conflicting dose logs through storage events without PouchDB', async () => {
+    const html = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
+    const sources = ['care.js', 'db.js', 'app.js'].map((file) => fs.readFileSync(path.resolve(__dirname, `../../${file}`), 'utf8'));
+    const values = new Map();
+    const doms = [new JSDOM(html, { url: 'https://basa.test/', runScripts: 'outside-only' }),
+      new JSDOM(html, { url: 'https://basa.test/', runScripts: 'outside-only' })];
+    const tabs = doms.map((dom) => dom.window);
+    tabs.forEach((tab) => {
+      const tabStorage = {
+        getItem: (key) => values.has(key) ? values.get(key) : null,
+        setItem: (key, value) => {
+          const next = String(value);
+          const previous = values.has(key) ? values.get(key) : null;
+          if (previous === next) return;
+          values.set(key, next);
+          tabs.forEach((other) => {
+            if (other !== tab) other.dispatchEvent(new other.StorageEvent('storage', {
+              key, oldValue: previous, newValue: next, url: 'https://basa.test/'
+            }));
+          });
+        },
+        removeItem: (key) => values.delete(key),
+        clear: () => values.clear()
+      };
+      Object.defineProperty(tab, 'localStorage', { configurable: true, value: tabStorage });
+      Object.defineProperty(tab, 'crypto', { configurable: true, value: webcrypto });
+      tab.TextEncoder = TextEncoder;
+      tab.TextDecoder = TextDecoder;
+      tab.scrollTo = jest.fn();
+      tab.alert = jest.fn();
+    });
+
+    try {
+      tabs.forEach((tab) => sources.forEach((source) => tab.eval(source)));
+      const today = new Date().toISOString().slice(0, 10);
+      const firstRoutine = tabs[0].state.routines[0];
+      const secondRoutine = tabs[1].state.routines[1];
+      const localLog = tabs[0].BasaCare.recordTake({}, today, firstRoutine, {
+        at: `${today}T08:00:00.000Z`, by: 'Tab A'
+      });
+      const incomingLog = tabs[1].BasaCare.recordTake({}, today, secondRoutine, {
+        at: `${today}T12:00:00.000Z`, by: 'Tab B'
+      });
+      tabs[0].state.doseLog = localLog;
+      tabs[1].state.doseLog = incomingLog;
+
+      expect(tabs[0].BasaDB.isAvailable()).toBe(false);
+      expect(tabs[1].BasaDB.isAvailable()).toBe(false);
+      await Promise.all([
+        tabs[0].BasaDB.set('doseLog', localLog),
+        tabs[1].BasaDB.set('doseLog', incomingLog)
+      ]);
+
+      const firstKey = tabs[0].BasaCare.doseKey(today, firstRoutine.id);
+      const secondKey = tabs[1].BasaCare.doseKey(today, secondRoutine.id);
+      const mirror = JSON.parse(values.get('basa_doseLog'));
+      expect(Object.keys(mirror)).toEqual(expect.arrayContaining([firstKey, secondKey]));
+      tabs.forEach((tab) => {
+        expect(Object.keys(tab.state.doseLog)).toEqual(expect.arrayContaining([firstKey, secondKey]));
+        expect(tab.state.routines.find((routine) => routine.id === firstRoutine.id).completed).toBe(true);
+        expect(tab.state.routines.find((routine) => routine.id === secondRoutine.id).completed).toBe(true);
+        expect(tab.document.getElementById('scheduler-history-log').textContent).toContain(firstRoutine.name);
+        expect(tab.document.getElementById('scheduler-history-log').textContent).toContain(secondRoutine.name);
+      });
+    } finally {
+      doms.forEach((dom) => dom.window.close());
+    }
+  });
+
+  test('independent PouchDB tabs retry a revision conflict and retain both dose-log writes', async () => {
+    const care = require('../../care.js');
+    const values = new Map();
+    const sharedStorage = {
+      getItem: (key) => values.has(key) ? values.get(key) : null,
+      setItem: (key, value) => values.set(key, String(value)),
+      removeItem: (key) => values.delete(key),
+      clear: () => values.clear()
+    };
+    const baseline = { '2026-12-29|1': { name: 'Medicine', time: '08:00', category: '', takes: { base: { at: '2026-12-29T08:00:00.000Z', by: 'A' } }, undone: {} } };
+    const store = { basa_doseLog: { _id: 'basa_doseLog', value: baseline, updatedAt: '2026-12-29T08:00:00.000Z', _rev: '1-base' } };
+    let revision = 1;
+    function SharedPouchDB() {
+      this.get = (id) => store[id] ? Promise.resolve(Object.assign({}, store[id])) : Promise.reject(new Error('missing'));
+      this.put = (doc) => {
+        const existing = store[doc._id];
+        if (existing && existing._rev !== doc._rev) {
+          return Promise.reject(Object.assign(new Error('conflict'), { status: 409 }));
+        }
+        store[doc._id] = Object.assign({}, doc, { _rev: `${++revision}-tab` });
+        return Promise.resolve({ ok: true });
+      };
+      this.allDocs = () => Promise.resolve({ rows: [] });
+    }
+    const source = fs.readFileSync(path.resolve(__dirname, '../../db.js'), 'utf8');
+    const openTab = () => {
+      const tabWindow = { localStorage: sharedStorage, BasaCare: care, PouchDB: SharedPouchDB };
+      vm.runInNewContext(source, { window: tabWindow });
+      return tabWindow.BasaDB;
+    };
+    const tabA = openTab();
+    const tabB = openTab();
+    const logA = { '2026-12-30|1': { name: 'Medicine', time: '08:00', category: '', takes: { a1: { at: '2026-12-30T08:00:00.000Z', by: 'A' } }, undone: {} } };
+    const logB = { '2026-12-31|1': { name: 'Medicine', time: '08:00', category: '', takes: { b1: { at: '2026-12-31T08:00:00.000Z', by: 'B' } }, undone: {} } };
+
+    await Promise.all([tabA.set('doseLog', logA), tabB.set('doseLog', logB)]);
+
+    const expected = ['2026-12-29|1', '2026-12-30|1', '2026-12-31|1'];
+    expect(Object.keys(store.basa_doseLog.value).sort()).toEqual(expected);
+    expect(Object.keys(JSON.parse(sharedStorage.getItem('basa_doseLog'))).sort()).toEqual(expected);
+    expect(Object.keys(tabA.get('doseLog', {})).sort()).toEqual(expected);
+    expect(Object.keys(tabB.get('doseLog', {})).sort()).toEqual(expected);
+  });
+
+  test('request() stays silent without a server and reports an unreachable one as null', async () => {
+    await expect(loadDb().request('push')).resolves.toBeNull();
+    expect(window.fetch).not.toHaveBeenCalled();
+    addApiMeta();
+    window.fetch = jest.fn(() => Promise.reject(new Error('offline')));
+    await expect(loadDb().request('push')).resolves.toBeNull();
   });
 
   test('re-saving an unchanged value does not make a stale copy look newer than the server', async () => {

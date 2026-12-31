@@ -20,6 +20,7 @@ ships an optional self-hosted backend (TypeScript + Express + SQLite, Docker-rea
 - [Everyday Use](#everyday-use)
 - [Accessibility & Keyboard](#accessibility--keyboard)
 - [Features](#features)
+- [Shared Care Circle](#shared-care-circle)
 - [Backend API](#backend-api)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
@@ -83,7 +84,8 @@ it is out of date.
    between.
 2. **Add routines and medication** on the *Medication & Routines* tab; overdue or imminent items
    surface at the top of the dashboard and in the amber header badge.
-3. **Log vitals** manually or connect Google Fit, Garmin or Whoop and press **Sync Now**.
+3. **Log vitals** manually or import an Apple Health / Samsung Health export. (Google Fit, Garmin and
+   Whoop are simulated.)
 4. **Switch to Parent View** (header toggle) for the larger, elderly-friendly layout.
 5. **Export a backup** from the drawer before switching devices or clearing browser data.
 
@@ -104,13 +106,15 @@ blocking pop-up dialog.
 - **Languages & theme:** English, Hindi and Bengali plus light/dark mode, remembered per device.
 
 ## Features
-- **Smart Ambient Telemetry**: Real-time monitoring of motion sensors, temperature, and environmental status.
-- **Geofencing & Alerts**: Safe boundaries visual tracking with automated alerts.
+- **Ambient Telemetry (simulated)**: A demonstration of motion, temperature and environmental status. No sensor is connected; see [Simulated data](#simulated-data).
+- **Geofencing (simulated)**: A demonstration of a safe boundary with a wandering simulation. No real location is read.
 - **Elder Care Circle**: Collaborative platform for scheduling appointments, routines tracking, and caregiver logs sharing.
-- **Wearable Sync**: Connect Google Fit, Garmin or Whoop from the Vitals tab and pull the latest readings on demand with the manual **Sync Now** button.
+- **Wearable Sync (simulated)**: Google Fit, Garmin and Whoop on the Vitals tab produce made-up readings, labelled as simulated. They never replace typed readings and are left out of reports.
+- **Apple Health / Samsung Health Import**: Real readings from an exported file, read on the device ([details](#health-file-import)).
+- **Help & Journal, Refills & Reports, Reminders & Privacy**: Help requests, wellness journal, starter plans, stock warnings, printable reports, calendar export, notifications, encrypted backup and app lock ([details](#shared-care-circle)).
 - **Medication Reminders**: The dashboard overview lists every pending routine that is overdue or due within the next hour, and an amber counter in the header links straight to the daily schedule.
 - **Backup & Restore**: Export every on-device record to a timestamped JSON file from the hamburger menu, and import it again on another browser or device.
-- **Medical Vault**: Securely encrypted health report logs and prescription storage.
+- **Medical Vault**: A searchable list of health reports, prescriptions and insurance documents with optional expiry warnings. It records document details, is not encrypted on the device, and does not store the file itself.
 - **Wellness Games**: Brain-training matching games for cognitive engagement.
 - **Hamburger Navigation**: The main navigation lives in an off-canvas drawer opened from the header hamburger button on every screen size.
 - **Setup Pages**: Dedicated Parent Setup and Child/Caregiver Setup pages for profiles, contacts and alert preferences.
@@ -122,6 +126,46 @@ blocking pop-up dialog.
 - **Mobile Friendly**: Fully responsive layout with stacked cards and touch-friendly controls.
 - **Toast Confirmations**: Saving a routine, vital, note, vault record or backup confirms with a dismissible toast in an `aria-live` region instead of a blocking dialog.
 - **Keyboard & Screen Reader Friendly**: Skip-to-content link, focus-trapped navigation drawer, visible focus rings and `prefers-reduced-motion` support.
+
+## Shared Care Circle
+
+Everything here is optional. With it switched off, Basa stays offline and account-free, and the only
+outbound request is the country lookup.
+
+| Feature | Where | Notes |
+| :--- | :--- | :--- |
+| Sync between devices | A [Basa server](#backend-api) you run | Ticked doses, help requests, journal and stock are merged, so a taken dose never becomes untaken because of an older copy. Only an explicit undo reopens it. Other collections: the newest version wins. |
+| Sharing without a server | Reminders & Privacy | Send an encrypted backup and open it with **Combine with the records on this device**. Records deleted on only one side can come back. |
+| Reminders | Reminders & Privacy | With push set up on the server they arrive while Basa is closed. Without it they only appear while Basa is open; the `.ics` file with alarms covers the closed case. |
+| Missed-dose escalation | Reminders & Privacy | One notification per dose after the grace period (5-720 minutes), sent to devices that turned on missed-dose alerts under the contact's name. |
+| Encrypted backup | Reminders & Privacy | AES-256-GCM, key from the passphrase via PBKDF2. A lost passphrase cannot be recovered. |
+| App lock | Reminders & Privacy | PIN, optionally fingerprint or face. This is a screen lock: on-device records are not encrypted. |
+| Refills, adherence, reports, `.ics` | Refills & Reports | "Print or Save as PDF" uses the browser's print dialog. The calendar file is a one-time copy, not a live subscription. |
+| Help requests, wellness journal, starter plans | Help & Journal | The starter plans are general checklists, not medical advice, and never add medicines. |
+
+The routine checklist starts fresh every day. Between midnight and 04:00, ticking a dose scheduled at
+20:00 or later counts for the day before.
+
+### Health file import
+
+- **Apple Health:** Health app > profile picture > *Export All Health Data*, unzip, choose `export.xml`.
+- **Samsung Health:** *Download personal data*, choose the CSV files. The parser follows the known column
+  names and has not been checked against real exports.
+
+There is no live connection: Apple and Samsung offer none to web pages. The vitals list keeps ten readings.
+
+### Simulated data
+
+Ambient telemetry, the geofence and the Google Fit, Garmin and Whoop connections are demonstrations and
+are labelled *simulated* in the app. **Do not rely on them for safety.** Real input would need:
+
+- **Home sensors:** motion, door or temperature sensors with a hub (such as Home Assistant) that posts
+  readings to an authenticated endpoint added to `server/`, plus an alert when a sensor goes silent.
+- **Location:** a GPS tracker or a native phone app with background-location permission and the parent's
+  consent. A web page cannot read location while it is closed.
+- **Wearables:** a developer account and OAuth integration for each vendor, with the secrets on a server.
+
+The SOS button shows an alert in Basa and the local emergency number. It does not call or message anyone.
 
 ## Backend API
 
@@ -161,6 +205,21 @@ re-sent. Sync does not need PouchDB
 again every 60 seconds while the tab is visible, when the tab regains focus and when the browser comes
 back online; views are only re-rendered when the server copy actually changed.
 
+Ticked doses, help requests, journal entries and stock (`doseLog`, `helpRequests`, `wellnessJournal`,
+`medStock`) are the exception: both sides merge them entry by entry instead of picking one copy.
+
+**Push reminders:** off until all three VAPID variables are set. Create a key pair once and keep it,
+because new keys invalidate every registered device:
+
+```bash
+cd server
+npx web-push generate-vapid-keys
+```
+
+The app must be served over HTTPS (or localhost). On iPhone and iPad, Basa must first be added to the
+home screen. Notification text (medicine name and time) travels encrypted through the push service of
+the browser vendor. Each device then opts in under **Reminders & Privacy**.
+
 **Authentication:** when `BASA_API_TOKEN` is set, every `/api/v1` request must send it in the
 `Authorization` header. In the browser, open the menu and enter it under **Server Sync** (this
 section only appears when the app is served by the API). Enter the token and a user-chosen
@@ -186,6 +245,9 @@ example behind a reverse proxy) whenever it is reachable from other machines.
 | `GET /api/v1/collections/:key` | One collection. |
 | `PUT /api/v1/collections/:key` | Body `{ value, updatedAt }`; `409` returns the newer stored copy. |
 | `DELETE /api/v1/collections/:key` | Remove a collection. |
+| `GET /api/v1/push` | `{ publicKey, contacts }`; `publicKey` is `null` while push is off. |
+| `PUT` / `DELETE /api/v1/push/subscription` | Register or remove a device. |
+| `POST /api/v1/push/test` | Send a test notification to a registered device. |
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
@@ -196,6 +258,9 @@ example behind a reverse proxy) whenever it is reachable from other machines.
 | `BASA_BODY_LIMIT` | `5mb` | Maximum JSON request size. |
 | `BASA_RATE_LIMIT` | `300` | Requests per client per minute on `/api`. |
 | `TRUST_PROXY` | `false` | Set to `true` behind one reverse proxy so rate limiting sees client IPs. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | *(unset)* | Key pair for push reminders. |
+| `VAPID_SUBJECT` | *(unset)* | Contact for push services: a `mailto:` or `https:` address. |
+| `BASA_PUSH_HOSTS` | *(unset)* | Extra push service hosts, comma-separated. Those of Chrome, Edge, Firefox and Safari are built in. |
 | `LOG_LEVEL` | `info` | pino log level. |
 
 ## Project Structure
@@ -204,12 +269,16 @@ example behind a reverse proxy) whenever it is reachable from other machines.
 | :--- | :--- |
 | `index.html` | Entire markup: header, navigation drawer and every tab panel. |
 | `app.js` | Application state, rendering and all interaction handlers. |
+| `care.js` | Shared rules for doses, merging, reminders, reports and encryption, used by the browser and the server. |
+| `care-ui.js` | Help & Journal, Refills & Reports, Reminders & Privacy and the app lock. |
+| `sw.js` | Service worker for push notifications; registered only after opting in, caches nothing. |
+| `manifest.webmanifest`, `icon.svg` | Home-screen installation, which iPhone needs for push. |
 | `db.js` | `BasaDB` persistence wrapper (PouchDB + `localStorage` mirror). |
 | `i18n.js` | English / Hindi / Bengali dictionaries keyed by the English phrase. |
 | `styles.css` | Custom styles on top of Tailwind: drawer, toasts, dark mode, parent view. |
 | `vendor/` | Self-hosted third-party assets: PouchDB and the compiled `tailwind.min.css`. |
 | `tailwind.config.js`, `tailwind.input.css` | Source for `npm run build:css`. |
-| `tests/unit` | Jest + JSDOM unit tests for `app.js` and `db.js`. |
+| `tests/unit` | Jest + JSDOM unit tests for `app.js`, `care.js`, `care-ui.js` and `db.js`. |
 | `tests/e2e` | Playwright end-to-end and responsive layout tests. |
 | `scripts/update-readme.js` | CI helper that refreshes the badges and metrics above. |
 | `server/` | Optional backend: TypeScript + Express REST API with SQLite storage ([Backend API](#backend-api)). |
@@ -242,7 +311,8 @@ The hosted site has no backend. Records live in the browser's IndexedDB (with a 
 are only shared when *you* export a backup file. The only outbound request is an IP-based country
 lookup used to show the correct local emergency numbers, and that can be overridden manually.
 If you run the optional [backend](#backend-api) yourself, records are additionally stored in its
-SQLite database so your other devices can load them; nothing is sent to any third party.
+SQLite database so your other devices can load them. If you also turn on push reminders, encrypted
+notifications pass through your browser vendor's push service; nothing else goes to a third party.
 
 A Content-Security-Policy in `index.html` allows only same-origin scripts and styles and restricts
 network access to that lookup (`https://ipapi.co`). Text from forms and imported backup files is
@@ -251,7 +321,7 @@ HTML-escaped before it is rendered, so a crafted backup cannot inject markup or 
 ## Screenshots
 
 ### Dashboard Overview
-Daily snapshot of your parent's status: ambient telemetry, safety alerts, medication routines, and the SOS panic protocol.
+Daily snapshot of your parent's status: simulated ambient telemetry, safety alerts, medication routines, and the SOS panic protocol.
 
 ![Overview dashboard](docs/screenshots/overview.png)
 
@@ -261,7 +331,7 @@ Daily medication and routine checklists with completion progress bars.
 ![Scheduler](docs/screenshots/scheduler.png)
 
 ### Vitals Tracker
-Blood pressure, pulse, glucose, and temperature logging with SVG trend charts and a historic readings table. Google Fit, Garmin and Whoop can be connected from the same tab; each connected platform contributes the metrics its devices measure and **Sync Now** merges them into today's reading.
+Blood pressure, pulse, glucose, and temperature logging with SVG trend charts and a historic readings table. Google Fit, Garmin and Whoop can be connected from the same tab; these connections are simulated and **Sync Now** adds readings labelled as such.
 
 ![Vitals trends](docs/screenshots/vitals.png)
 
@@ -295,7 +365,7 @@ Categorized, searchable archive of health reports, prescriptions, and insurance 
 ![Medical vault](docs/screenshots/vault.png)
 
 ### Geofence Alerts
-Configurable safe-zone radius with wandering simulation that triggers automatic alerts.
+Configurable safe-zone radius with a wandering simulation. No real location is used.
 
 ![Geofencing and alerts](docs/screenshots/geofence.png)
 
@@ -303,6 +373,23 @@ Configurable safe-zone radius with wandering simulation that triggers automatic 
 Brain-training memory match game plus live speech-to-text voice commands (Web Speech API) for hands-free routine updates, with a typed fallback.
 
 ![Wellness games](docs/screenshots/wellness.png)
+
+### Help & Journal
+Help requests that others can claim, a wellness journal and starter care plans.
+
+![Help and journal](docs/screenshots/care-circle.png)
+
+### Refills & Reports
+Medicine stock, doses taken and missed, printable reports and the calendar file.
+
+![Refills and reports](docs/screenshots/refills-reports.png)
+
+### Reminders & Privacy
+Reminders, missed-dose escalation, encrypted backup and app lock.
+
+![Reminders and privacy](docs/screenshots/reminders-privacy.png)
+
+![App lock](docs/screenshots/app-lock.png)
 
 ### Languages (English, Hindi, Bengali)
 The language picker in the hamburger drawer translates the interface into Hindi (हिन्दी) or Bengali (বাংলা); untranslated phrases fall back to English.

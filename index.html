@@ -10,6 +10,7 @@
     <meta name="theme-color" content="#4f46e5">
     <title>basa - Home & Parent Care Dashboard</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%234f46e5'/%3E%3Cpath d='M5 12l7-7 7 7M7 10v9h10v-9' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="manifest" href="manifest.webmanifest">
     <link rel="stylesheet" href="styles.css">
     <!-- Precompiled Tailwind CSS (npm run build:css); loaded after styles.css to keep the original cascade -->
     <link rel="stylesheet" href="vendor/tailwind.min.css">
@@ -53,7 +54,7 @@
             </div>
             <div id="ambient-alert-badge" class="hidden flex items-center bg-yellow-50 text-yellow-700 border border-yellow-200 px-3 sm:px-4 py-1.5 rounded-full text-xs sm:text-sm font-semibold transition-all duration-300">
                 <span class="w-2.5 h-2.5 bg-yellow-500 rounded-full mr-2 animate-pulse"></span>
-                IoT Status: <span id="ambient-alert-text" class="ml-1">No Activity Warning</span>
+                <span class="mr-1">(Simulated)</span> IoT Status: <span id="ambient-alert-text" class="ml-1">No Activity Warning</span>
             </div>
             <!-- Overdue medication / routine reminder counter -->
             <button id="reminder-alert-badge" type="button" title="Show overdue reminders"
@@ -130,7 +131,19 @@
                         <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"></path></svg>
                         <span>Wellness & Voice</span>
                     </button>
+                    <button data-tab="circle" class="tab-btn w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition-all whitespace-nowrap">
+                        <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4M5 5h14v14H5z"></path></svg>
+                        <span>Help & Journal</span>
+                    </button>
+                    <button data-tab="reports" class="tab-btn w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition-all whitespace-nowrap">
+                        <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-4m3 4V9m3 8v-6M5 21h14V7l-4-4H5z"></path></svg>
+                        <span>Refills & Reports</span>
+                    </button>
                     <p class="text-[10px] font-bold text-gray-400 uppercase tracking-wider px-1 pt-3 pb-1">Setup</p>
+                    <button data-tab="settings" class="tab-btn w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition-all whitespace-nowrap">
+                        <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0a3 3 0 11-6 0"></path></svg>
+                        <span>Reminders & Privacy</span>
+                    </button>
                     <button data-tab="setup-parent" class="tab-btn w-full flex items-center space-x-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition-all whitespace-nowrap">
                         <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
                         <span>Parent Setup</span>
@@ -203,7 +216,7 @@
                 </form>
 
                 <div class="text-xs text-gray-600">
-                    <p class="font-bold">Home Ambient Stats</p>
+                    <p class="font-bold"><span>Home Ambient Stats</span> <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></p>
                     <div class="mt-1 flex justify-between">
                         <span>Temperature:</span>
                         <span id="side-ambient-temp" class="font-semibold text-gray-900">22.5 °C</span>
@@ -235,7 +248,7 @@
                     </div>
                     <div>
                         <h3 class="font-bold text-lg">EMERGENCY ACTIVATED!</h3>
-                        <p class="text-xs text-red-100">SOS Triggered. Family notified. GPS Location: <span id="sos-gps-text">Kathmandu, Nepal</span> &middot; Local emergency line: <a id="sos-local-number" href="tel:112" class="font-bold underline">112</a></p>
+                        <p class="text-xs text-red-100"><span>SOS shown in Basa only - nobody was called or messaged automatically.</span> <span>Location (simulated):</span> <span id="sos-gps-text">Kathmandu, Nepal</span> &middot; Local emergency line: <a id="sos-local-number" href="tel:112" class="font-bold underline">112</a></p>
                     </div>
                 </div>
                 <div>
@@ -270,6 +283,12 @@
                     </div>
                 </div>
 
+                <!-- Refills, expiring documents and open help requests (hidden when there is nothing to do) -->
+                <div id="care-alerts-card" class="hidden bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
+                    <h3 class="font-bold text-gray-900 text-lg">Needs Attention</h3>
+                    <ul id="care-alerts-list" data-i18n-managed class="space-y-2 mt-3 text-sm text-gray-700"></ul>
+                </div>
+
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
                     <!-- Column 1: Fast Status & Action Card -->
                     <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
@@ -278,7 +297,7 @@
                                 <h3 class="font-bold text-gray-900 text-lg">Quick SOS Control</h3>
                                 <span class="px-2 py-0.5 bg-red-50 text-red-600 rounded-md text-[10px] font-bold uppercase tracking-wider">Critical</span>
                             </div>
-                            <p class="text-xs text-gray-500 mt-1">Direct alert broadcast and GPS simulation</p>
+                            <p class="text-xs text-gray-500 mt-1">Shows an alert in Basa with a simulated location. It does not call or message anyone.</p>
                             <div class="my-6 flex justify-center">
                                 <button id="btn-dashboard-sos" class="w-36 h-36 rounded-full bg-red-600 hover:bg-red-700 text-white font-black text-xl shadow-xl flex flex-col items-center justify-center space-y-1 transition duration-200 cursor-pointer outline-none ring-4 ring-red-100 border-4 border-red-500">
                                     <span>EMERGENCY</span>
@@ -327,9 +346,9 @@
                         <div>
                             <div class="flex items-center justify-between">
                                 <h3 class="font-bold text-gray-900 text-lg">Smart Ambient Sensors</h3>
-                                <span class="px-2 py-0.5 bg-green-50 text-green-600 rounded-md text-[10px] font-bold uppercase tracking-wider">Telemetry</span>
+                                <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span>
                             </div>
-                            <p class="text-xs text-gray-500 mt-1">IoT home status and anomaly logs</p>
+                            <p class="text-xs text-gray-500 mt-1">Demo values. No real sensors are connected to Basa.</p>
 
                             <div class="grid grid-cols-2 gap-3 mt-4">
                                 <div class="bg-gray-50 p-2.5 rounded-lg border border-gray-100 flex flex-col justify-between">
@@ -361,7 +380,7 @@
                     <!-- Vitals Quick Cards -->
                     <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
                         <div class="flex items-center justify-between mb-4">
-                            <h3 class="font-bold text-gray-900 text-lg">Latest Health Vitals</h3>
+                            <h3 class="font-bold text-gray-900 text-lg"><span>Latest Health Vitals</span> <span id="ov-vitals-simulated" class="hidden px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></h3>
                             <button onclick="switchTab('vitals')" class="text-xs font-semibold text-indigo-600 hover:underline">Vitals Hub</button>
                         </div>
                         <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -391,7 +410,7 @@
                     <!-- Geofencing Quick Card -->
                     <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
                         <div class="flex items-center justify-between">
-                            <h3 class="font-bold text-gray-900 text-lg">Safe Geofence Range</h3>
+                            <h3 class="font-bold text-gray-900 text-lg"><span>Safe Geofence Range</span> <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></h3>
                             <button onclick="switchTab('geofence')" class="text-xs font-semibold text-indigo-600 hover:underline">Map details</button>
                         </div>
                         <div class="flex items-center space-x-4 my-2">
@@ -400,7 +419,7 @@
                             </div>
                             <div>
                                 <p class="text-sm font-semibold text-gray-900" id="ov-geofence-status">Parent inside safe range</p>
-                                <p class="text-xs text-gray-500">Safe Zone center: Parent's house ("Basa"). Radius alert active.</p>
+                                <p class="text-xs text-gray-500">Safe Zone center: Parent's house ("Basa"). The position is simulated.</p>
                             </div>
                         </div>
                         <div class="text-xs bg-gray-50 p-2.5 rounded-lg border border-gray-100 flex items-center justify-between">
@@ -548,7 +567,7 @@
                         <div class="mt-6 pt-6 border-t border-gray-200 space-y-4">
                             <div>
                                 <h3 class="font-bold text-gray-900 text-lg">Connected Devices</h3>
-                                <p class="text-xs text-gray-500">Link Google Fit, Garmin or Whoop to pull vitals automatically.</p>
+                                <p class="text-xs text-gray-500">Demo only: Google Fit, Garmin and Whoop are not contacted and Sync Now creates simulated readings.</p>
                             </div>
 
                             <div id="wearables-list" class="space-y-2">
@@ -559,6 +578,15 @@
                                 Sync Now
                             </button>
                             <p id="wearables-sync-status" class="text-xs text-gray-400"></p>
+                        </div>
+
+                        <!-- Real readings from a phone's health export -->
+                        <div class="mt-6 pt-6 border-t border-gray-200 space-y-3">
+                            <h3 class="font-bold text-gray-900 text-lg">Import from Apple or Samsung Health</h3>
+                            <p class="text-xs text-gray-500">On iPhone, choose Export All Health Data in the Health app, unzip it and pick export.xml. In Samsung Health, download personal data and pick the CSV files. Files are read on this device only.</p>
+                            <label for="health-import-file" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Health export file</label>
+                            <input id="health-import-file" type="file" accept=".xml,.csv,text/xml,text/csv" multiple class="w-full text-xs text-gray-700">
+                            <p id="health-import-status" role="status" data-i18n-managed class="text-xs text-gray-500"></p>
                         </div>
                     </div>
 
@@ -658,28 +686,28 @@
                         <!-- Care Circle list -->
                         <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
                             <h3 class="font-bold text-gray-900 text-lg mb-3">Care Circle Directory</h3>
-                            <p class="text-xs text-gray-500 mb-4">Authorized contacts to be reached during emergencies.</p>
+                            <p class="text-xs text-gray-500 mb-4">Example contacts. Basa does not call, text or email them.</p>
                             <div class="space-y-3">
                                 <div class="flex items-center justify-between p-2.5 bg-gray-50 rounded-lg border border-gray-100">
                                     <div>
                                         <p class="text-xs font-bold text-gray-800">Charles (Son)</p>
                                         <p class="text-[10px] text-gray-400">Primary Contact (Remote child)</p>
                                     </div>
-                                    <span class="text-[10px] font-semibold text-indigo-600">SMS + Call</span>
+                                    <span class="text-[10px] font-semibold text-indigo-600">Example</span>
                                 </div>
                                 <div class="flex items-center justify-between p-2.5 bg-gray-50 rounded-lg border border-gray-100">
                                     <div>
                                         <p class="text-xs font-bold text-gray-800">Emma (Pro Caregiver)</p>
                                         <p class="text-[10px] text-gray-400">Daily Home Helper</p>
                                     </div>
-                                    <span class="text-[10px] font-semibold text-indigo-600">SMS Alerts</span>
+                                    <span class="text-[10px] font-semibold text-indigo-600">Example</span>
                                 </div>
                                 <div class="flex items-center justify-between p-2.5 bg-gray-50 rounded-lg border border-gray-100">
                                     <div>
                                         <p class="text-xs font-bold text-gray-800">Dr. Roberts (GP)</p>
                                         <p class="text-[10px] text-gray-400">Family Physician</p>
                                     </div>
-                                    <span class="text-[10px] font-semibold text-indigo-600">Email Updates</span>
+                                    <span class="text-[10px] font-semibold text-indigo-600">Example</span>
                                 </div>
                             </div>
                         </div>
@@ -720,7 +748,7 @@
                     <!-- Upload console -->
                     <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm lg:col-span-1">
                         <h3 class="font-bold text-gray-900 text-lg mb-3">Upload Medical Vault</h3>
-                        <p class="text-xs text-gray-500 mb-4">Secure digital repository for prescriptions and records.</p>
+                        <p class="text-xs text-gray-500 mb-4">Keeps the title, category and dates of a record. The file itself is not stored.</p>
                         
                         <form id="vault-upload-form" class="space-y-4">
                             <div>
@@ -734,7 +762,13 @@
                                     <option value="Prescription">📄 Prescription</option>
                                     <option value="Lab Report">🧪 Laboratory Report</option>
                                     <option value="Insurance">💳 Insurance Card</option>
+                                    <option value="Identity">🪪 Identity Document</option>
                                 </select>
+                            </div>
+
+                            <div>
+                                <label for="vault-expiry" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Expiry date (optional)</label>
+                                <input id="vault-expiry" type="date" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition">
                             </div>
 
                             <!-- Mock Drag & Drop Upload field -->
@@ -746,7 +780,7 @@
                             </div>
 
                             <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 rounded-lg text-sm shadow-sm transition">
-                                Upload & Encrypt File
+                                Save Record
                             </button>
                         </form>
                     </div>
@@ -757,7 +791,7 @@
                             <div class="flex items-center justify-between flex-wrap gap-3">
                                 <div>
                                     <h3 class="font-bold text-gray-900 text-lg">Active Record Archive</h3>
-                                    <p class="text-xs text-gray-500">Secure cloud-indexed medical records matching the basa profile.</p>
+                                    <p class="text-xs text-gray-500">Record details saved on this device.</p>
                                 </div>
                                 <!-- Filters -->
                                 <div class="flex items-center space-x-2">
@@ -780,8 +814,8 @@
                     <!-- Geofence config console -->
                     <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm lg:col-span-1 space-y-6">
                         <div>
-                            <h3 class="font-bold text-gray-900 text-lg">Geofence Safeguards</h3>
-                            <p class="text-xs text-gray-500 mt-0.5">Define physical security parameters and boundary thresholds.</p>
+                            <h3 class="font-bold text-gray-900 text-lg"><span>Geofence Safeguards</span> <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></h3>
+                            <p class="text-xs text-gray-500 mt-0.5">Demo only: Basa does not track a real location. Do not rely on it to find someone.</p>
                         </div>
 
                         <!-- Safe boundary radius slider -->
@@ -791,7 +825,7 @@
                                 <span id="geofence-radius-val" class="text-indigo-600">100 meters</span>
                             </div>
                             <input id="geofence-radius-slider" type="range" min="50" max="500" step="25" value="100" class="w-full h-1.5 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-indigo-600">
-                            <p class="text-[10px] text-gray-400">Triggers emergency alerts if parent wanders outside this zone from Basa (Home).</p>
+                            <p class="text-[10px] text-gray-400">Shows an alert when the simulated position leaves this zone.</p>
                         </div>
 
                         <!-- Location simulation controls -->
@@ -813,7 +847,7 @@
 
                         <!-- Log container -->
                         <div class="pt-4 border-t border-gray-100 space-y-2">
-                            <h4 class="font-semibold text-gray-900 text-sm">Geofence Log Feed</h4>
+                            <h4 class="font-semibold text-gray-900 text-sm"><span>Geofence Log Feed</span> <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></h4>
                             <div id="geofence-alert-log" class="text-xs text-gray-500 space-y-1 max-h-32 overflow-y-auto">
                                 <!-- Live wandering log records -->
                             </div>
@@ -824,8 +858,8 @@
                     <div class="lg:col-span-2">
                         <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4 h-full flex flex-col justify-between">
                             <div>
-                                <h3 class="font-bold text-gray-900 text-lg">Real-Time Safe Map Projection</h3>
-                                <p class="text-xs text-gray-500">Interactive telemetry visualizer representing neighborhood geofence.</p>
+                                <h3 class="font-bold text-gray-900 text-lg"><span>Simulated Safe Zone Map</span> <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></h3>
+                                <p class="text-xs text-gray-500">An illustration of a safe zone, not a real map or a live position.</p>
                             </div>
 
                             <!-- Map canvas mockup using SVG -->
@@ -881,7 +915,7 @@
                                 
                                 <!-- Active wandering warn overlay -->
                                 <div id="map-warn-overlay" class="hidden absolute inset-0 bg-red-600/10 border-4 border-red-600 animate-pulse pointer-events-none flex items-center justify-center">
-                                    <span class="bg-red-700 text-white font-bold px-4 py-2 rounded shadow-md text-sm">WANDERING OUTSIDE BOUNDARY ALERT!</span>
+                                    <span class="bg-red-700 text-white font-bold px-4 py-2 rounded shadow-md text-sm">WANDERING OUTSIDE BOUNDARY ALERT! (SIMULATED)</span>
                                 </div>
                             </div>
                         </div>
@@ -905,7 +939,7 @@
                                 <div>• <code class="font-mono text-indigo-600">took my pills</code> - Mark morning medications done</div>
                                 <div>• <code class="font-mono text-indigo-600">emergency panic</code> - Trigger emergency SOS protocol</div>
                                 <div>• <code class="font-mono text-indigo-600">log glucose 110</code> - Records glucose log entry</div>
-                                <div>• <code class="font-mono text-indigo-600">home check</code> - Pull current ambient sensors statuses</div>
+                                <div>• <code class="font-mono text-indigo-600">home check</code> - Show the simulated ambient sensor values</div>
                             </div>
 
                             <!-- Speech console input -->
@@ -966,8 +1000,8 @@
                 <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
                     <div class="flex items-center justify-between flex-wrap gap-3 mb-4">
                         <div>
-                            <h3 class="font-bold text-gray-900 text-lg">Smart Ambient Sensor Telemetry Details</h3>
-                            <p class="text-xs text-gray-500">Live environmental log values. Select anomaly simulation mode below.</p>
+                            <h3 class="font-bold text-gray-900 text-lg"><span>Smart Ambient Sensor Telemetry Details</span> <span class="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider">Simulated</span></h3>
+                            <p class="text-xs text-gray-500">Demo values. No real sensors are connected. Select a simulation mode.</p>
                         </div>
                         <div class="flex space-x-2">
                             <button id="btn-iot-normal" class="px-3 py-1.5 bg-green-100 border border-green-200 text-green-700 font-bold rounded-lg text-xs transition">Normal Activity Mode</button>
@@ -1185,7 +1219,170 @@
                     </div>
                 </div>
             </section>
+
+            <!-- Tab: Help requests, wellness journal and starter plans -->
+            <section id="panel-circle" class="tab-panel hidden space-y-6">
+                <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
+                    <div class="max-w-sm"><label for="care-person" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Your name on this device</label><input id="care-person" type="text" maxlength="60" autocomplete="name" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                    <p class="text-xs text-gray-500 mt-2">Used when you claim a request or write in the journal. The name you enter here is not a sign-in.</p>
+                </div>
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">Help Requests</h3>
+                        <form id="request-form" class="space-y-3">
+                            <div class=""><label for="request-title" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">What do you need help with?</label><input id="request-title" type="text" required maxlength="200" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            <div class=""><label for="request-date" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">When (optional)</label><input id="request-date" type="date"  class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Ask for Help</button>
+                        </form>
+                        <ul id="request-list" data-i18n-managed class="space-y-2"></ul>
+                    </div>
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">Wellness Journal</h3>
+                        <form id="journal-form" class="space-y-3">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div class=""><label for="journal-date" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Date</label><input id="journal-date" type="date" required class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                                <div class=""><label for="journal-mood" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Mood</label><select id="journal-mood" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"><option value="">Not recorded</option><option value="5">Very good</option><option value="4">Good</option><option value="3">Okay</option><option value="2">Low</option><option value="1">Very low</option></select></div>
+                                <div class=""><label for="journal-appetite" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Appetite</label><select id="journal-appetite" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"><option value="">Not recorded</option><option value="3">Ate well</option><option value="2">Ate some</option><option value="1">Ate little</option></select></div>
+                                <div class=""><label for="journal-sleep" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Sleep (hours)</label><input id="journal-sleep" type="number" min="0" max="24" step="0.5" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            </div>
+                            <div class=""><label for="journal-symptoms" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Symptoms</label><input id="journal-symptoms" type="text" maxlength="300" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            <div class=""><label for="journal-note" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Note</label><input id="journal-note" type="text" maxlength="500" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Save Journal Entry</button>
+                        </form>
+                        <ul id="journal-list" data-i18n-managed class="space-y-2 max-h-80 overflow-y-auto"></ul>
+                    </div>
+                </div>
+                <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
+                    <h3 class="font-bold text-gray-900 text-lg">Starter Care Plans</h3>
+                    <p class="text-xs text-gray-500 mt-1">General checklists to adapt, not medical advice. Follow the instructions of the doctor or care team. No medicines are added.</p>
+                    <div id="template-list" data-i18n-managed class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4"></div>
+                </div>
+            </section>
+
+            <!-- Tab: Refills, adherence and printable reports -->
+            <section id="panel-reports" class="tab-panel hidden space-y-6">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">Medicine Stock</h3>
+                        <p class="text-xs text-gray-500">A medicine taken at two times has two entries: split the pills between them.</p>
+                        <ul id="stock-list" data-i18n-managed class="space-y-2"></ul>
+                        <form id="stock-form" class="space-y-3">
+                            <div class=""><label for="stock-routine" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Medicine</label><select id="stock-routine" required class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></select></div>
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div class=""><label for="stock-count" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Pills left now</label><input id="stock-count" type="number" required min="0" max="9999" step="0.5" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                                <div class=""><label for="stock-dose" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Pills per dose</label><input id="stock-dose" type="number" required min="0.25" max="99" step="0.25" value="1" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                                <div class=""><label for="stock-warn" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Warn days before</label><input id="stock-warn" type="number" required min="0" max="90" value="7" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            </div>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Save Stock</button>
+                        </form>
+                    </div>
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <div class="flex items-end justify-between flex-wrap gap-3">
+                            <h3 class="font-bold text-gray-900 text-lg">Doses Taken</h3>
+                            <div class=""><label for="report-days" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Period</label><select id="report-days" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select></div>
+                        </div>
+                        <div id="adherence-list" data-i18n-managed class="overflow-x-auto text-sm"></div>
+                        <p class="text-xs text-gray-500">Counts start on the day a dose was first ticked or a medicine was added. An unticked dose counts as missed, even if it was taken and not recorded.</p>
+                    </div>
+                </div>
+                <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                    <h3 class="font-bold text-gray-900 text-lg">Reports and Calendar</h3>
+                    <div><label for="visit-questions" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Questions for the next appointment</label><textarea id="visit-questions" rows="3" maxlength="2000" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></textarea></div>
+                    <div class="flex flex-wrap gap-2">
+                        <button id="btn-report-doctor" type="button" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Doctor Report</button>
+                        <button id="btn-report-visit" type="button" class="bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Appointment Summary</button>
+                        <button id="btn-report-week" type="button" class="bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Week Plan</button>
+                        <button id="btn-export-ics" type="button" class="bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Download Calendar (.ics)</button>
+                    </div>
+                    <p class="text-xs text-gray-500">The calendar file works with Google, Apple and Outlook calendars and includes an alarm for each routine. It is a one-time copy: download it again after changes.</p>
+                </div>
+                <div id="report-card" class="hidden bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm">
+                    <div class="flex flex-wrap gap-2 mb-4 print-hidden" data-print-hidden>
+                        <button id="btn-report-print" type="button" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Print or Save as PDF</button>
+                        <button id="btn-report-close" type="button" class="bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Close</button>
+                    </div>
+                    <article id="report-preview" tabindex="-1" data-i18n-managed class="space-y-4 text-sm text-gray-800"></article>
+                </div>
+            </section>
+
+            <!-- Tab: Reminders, escalation, encrypted backup and app lock -->
+            <section id="panel-settings" class="tab-panel hidden space-y-6">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">Reminders on This Device</h3>
+                        <p id="notify-mode" data-i18n-managed class="text-xs text-gray-500"></p>
+                        <label class="flex items-center gap-2 text-sm text-gray-700"><input id="notify-reminders" type="checkbox" checked> <span>Remind me when a dose or routine is due</span></label>
+                        <label class="flex items-center gap-2 text-sm text-gray-700"><input id="notify-escalations" type="checkbox"> <span>Tell me about missed doses when I am the escalation contact</span></label>
+                        <div class="flex flex-wrap gap-2">
+                            <button id="btn-notify-on" type="button" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Turn On Reminders</button>
+                            <button id="btn-notify-off" type="button" class="hidden bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Turn Off</button>
+                            <button id="btn-notify-test" type="button" class="hidden bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Send a Test</button>
+                        </div>
+                        <p id="notify-status" role="status" data-i18n-managed class="text-xs text-gray-600"></p>
+                    </div>
+                    <form id="escalation-form" class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">Missed-Dose Escalation</h3>
+                        <p class="text-xs text-gray-500">When a medicine is still unticked after the grace period, one notification goes to the contact's devices. The contact must turn on reminders under the same name. Applies to the whole care circle.</p>
+                        <label class="flex items-center gap-2 text-sm text-gray-700"><input id="escalation-enabled" type="checkbox"> <span>Escalate missed doses</span></label>
+                        <div class=""><label for="escalation-contact" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Contact name</label><input id="escalation-contact" type="text" maxlength="60" list="escalation-contacts" autocomplete="off" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"><datalist id="escalation-contacts"></datalist></div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div class=""><label for="escalation-grace" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Grace period (minutes)</label><input id="escalation-grace" type="number" required min="5" max="720" value="30" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            <div class=""><label for="escalation-zone" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Parent's time zone</label><input id="escalation-zone" type="text" placeholder="Asia/Kolkata" list="time-zones" autocomplete="off" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"><datalist id="time-zones"></datalist></div>
+                        </div>
+                        <p class="text-xs text-gray-500">Set the time zone if anyone in the care circle lives in another one. If it is empty, each device uses its own.</p>
+                        <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Save Escalation</button>
+                    </form>
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">Encrypted Backup</h3>
+                        <form id="encrypted-export-form" class="space-y-3" autocomplete="off">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div class=""><label for="backup-passphrase" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Passphrase (8+ characters)</label><input id="backup-passphrase" type="password" required minlength="8" autocomplete="new-password" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                                <div class=""><label for="backup-passphrase-repeat" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Repeat passphrase</label><input id="backup-passphrase-repeat" type="password" required autocomplete="new-password" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            </div>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Export Encrypted Backup</button>
+                            <p class="text-xs text-gray-500">Without the passphrase the file cannot be opened. It cannot be reset.</p>
+                        </form>
+                        <form id="restore-form" class="space-y-3 pt-4 border-t border-gray-200" autocomplete="off">
+                            <h4 class="font-bold text-gray-900 text-sm">Restore or Combine a Backup</h4>
+                            <div class=""><label for="restore-file" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Backup file</label><input id="restore-file" type="file" accept="application/json,.json" class="w-full text-xs text-gray-700"></div>
+                            <div class=""><label for="restore-passphrase" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Passphrase (encrypted files)</label><input id="restore-passphrase" type="password" autocomplete="off" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                            <label class="flex items-start gap-2 text-sm text-gray-700"><input id="restore-merge" type="checkbox" class="mt-1"> <span>Combine with the records on this device instead of replacing them</span></label>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Open Backup</button>
+                        </form>
+                        <p id="restore-status" role="status" data-i18n-managed class="text-xs text-gray-600"></p>
+                    </div>
+                    <div class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm space-y-4">
+                        <h3 class="font-bold text-gray-900 text-lg">App Lock</h3>
+                        <p class="text-xs text-gray-500">Hides Basa behind a PIN on this device, on opening and after 5 minutes in the background. It is a screen lock: the records on the device are not encrypted. A forgotten PIN can only be cleared by deleting the site data, so keep a backup.</p>
+                        <form id="lock-form" class="space-y-3" autocomplete="off">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div class=""><label for="lock-pin" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">PIN (4 to 12 digits)</label><input id="lock-pin" type="password" required inputmode="numeric" pattern="[0-9]{4,12}" autocomplete="off" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+                                <div id="lock-repeat-row"><div class=""><label for="lock-pin-repeat" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Repeat PIN</label><input id="lock-pin-repeat" type="password" inputmode="numeric" autocomplete="off" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div></div>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button id="btn-lock-set" type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Turn On App Lock</button>
+                                <button id="btn-lock-remove" type="submit" class="hidden bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Turn Off App Lock</button>
+                                <button id="btn-lock-now" type="button" class="hidden bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Lock Now</button>
+                                <button id="btn-lock-biometric" type="button" class="hidden bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Add Fingerprint or Face Unlock</button>
+                            </div>
+                        </form>
+                        <p id="lock-status" role="status" data-i18n-managed class="text-xs text-gray-600"></p>
+                    </div>
+                </div>
+            </section>
         </main>
+    </div>
+
+    <!-- App lock screen (only shown when a PIN was set on this device) -->
+    <div id="app-lock" class="hidden fixed inset-0 z-[90] bg-gray-50 flex items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="app-lock-title">
+        <form id="unlock-form" class="bg-white p-4 sm:p-6 rounded-xl border border-gray-200 shadow-sm w-full max-w-sm space-y-4" autocomplete="off">
+            <h2 id="app-lock-title" class="font-bold text-gray-900 text-lg">Basa is locked</h2>
+            <div class=""><label for="unlock-pin" class="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">PIN</label><input id="unlock-pin" type="password" required inputmode="numeric" autocomplete="off" class="w-full bg-gray-50 border border-gray-300 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-lg p-2.5 text-sm transition"></div>
+            <p id="unlock-status" role="alert" data-i18n-managed class="text-sm text-red-600"></p>
+            <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2.5 rounded-lg text-sm shadow-sm transition">Unlock</button>
+            <button id="btn-unlock-biometric" type="button" class="hidden w-full bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 font-semibold px-4 py-2.5 rounded-lg text-sm transition">Use fingerprint or face</button>
+            <p class="text-sm text-gray-700"><span>Emergency?</span> <a id="lock-emergency" href="tel:112" class="font-bold underline text-red-600">112</a></p>
+        </form>
     </div>
 
     <!-- Non-blocking toast notifications (announced to screen readers) -->
@@ -1193,8 +1390,10 @@
 
     <!-- Script imports -->
     <script src="vendor/pouchdb.min.js"></script>
+    <script src="care.js"></script>
     <script src="db.js"></script>
     <script src="i18n.js"></script>
+    <script src="care-ui.js"></script>
     <script src="app.js"></script>
 <p style="text-align:center;padding:12px"><a href="https://github.com/sponsors/charles2ke">❤️ Sponsor on GitHub</a></p></body>
 </html>

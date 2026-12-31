@@ -391,3 +391,29 @@ body.dark-mode .toast-info {
         scroll-behavior: auto !important;
     }
 }
+
+/* App lock: nothing else is shown, focusable or readable until the PIN is entered */
+body.app-locked > *:not(#app-lock) {
+    display: none !important;
+}
+
+/* Printing: care-ui.js marks everything around an open report as print-hidden */
+@media print {
+    .print-hidden {
+        display: none !important;
+    }
+    #report-card,
+    #report-card * {
+        color: #000 !important;
+        background: #fff !important;
+        border-color: #9ca3af !important;
+        box-shadow: none !important;
+    }
+    #report-card {
+        border: 0 !important;
+        padding: 0 !important;
+    }
+    #report-card tr {
+        break-inside: avoid;
+    }
+}
