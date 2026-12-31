@@ -92,7 +92,23 @@ describe('due notifications', () => {
     expect(due('2026-05-01T03:00:00Z').map((n) => n.key)).toEqual(['reminder|2026-05-01|1|08:00', 'missed|2026-05-01|1']);
     const late = { routines: [{ ...pill, time: '23:45' }] };
     expect(due('2026-05-01T19:00:00Z', late).map((n) => n.key)).toContain('missed|2026-05-01|1'); // 00:30 IST next day
-    expect(due('2026-05-01T15:00:00Z')).toEqual([]); // more than 12 hours late
+    expect(due('2026-05-01T15:01:00Z')).toEqual([]); // beyond the 12-hour delivery window after grace
+  });
+
+  test('keeps a missed-dose delivery window after a long configured grace period', () => {
+    const late = due('2026-05-01T21:00:00Z', {
+      timeZone: 'UTC',
+      escalation: { enabled: true, graceMinutes: 13 * 60, contact: 'Asha' }
+    });
+    expect(late.map((n) => n.key)).toContain('missed|2026-05-01|1');
+    expect(due('2026-05-02T10:00:00Z', {
+      timeZone: 'UTC',
+      escalation: { enabled: true, graceMinutes: 13 * 60, contact: 'Asha' }
+    }).map((n) => n.key)).not.toContain('missed|2026-05-01|1');
+  });
+
+  test('does not remind or escalate archived routines', () => {
+    expect(due('2026-05-01T03:00:00Z', { routines: [{ ...pill, archived: true, endDate: '2026-05-01' }] })).toEqual([]);
   });
 
   test('stays quiet for taken doses, other categories, disabled escalation and future routines', () => {
@@ -122,6 +138,33 @@ describe('adherence, stock and expiry', () => {
     expect(empty).toMatchObject({ taken: 0, missed: 0, percent: null });
   });
 
+  test('counts archived routines through their inclusive end date only', () => {
+    const archived = { ...pill, archived: true, startDate: '2026-04-29', endDate: '2026-05-01' };
+    const log = care.recordTake({}, '2026-05-01', archived, { at: '2026-05-01T08:05:00Z' });
+    const report = care.adherence({
+      routines: [archived], doseLog: log, days: 5,
+      now: new Date('2026-05-03T23:59:00Z'), timeZone: 'UTC'
+    });
+    expect(report.rows[0]).toMatchObject({ taken: 1, missed: 2, missedDates: ['2026-04-29', '2026-04-30'] });
+    expect(report.rows[0].missedDates).not.toContain('2026-05-02');
+
+    const invalidPeriod = care.adherence({
+      routines: [{ ...archived, startDate: '2026-05-02', endDate: '2026-05-01' }],
+      doseLog: log, days: 5, now: new Date('2026-05-03T23:59:00Z'), timeZone: 'UTC'
+    });
+    expect(invalidPeriod.rows[0]).toMatchObject({ taken: 0, missed: 0, percent: null });
+  });
+
+  test('applies grace elapsed across midnight instead of ending the dose day at midnight', () => {
+    const routine = { ...pill, time: '23:45', startDate: '2026-04-30' };
+    const report = (iso) => care.adherence({
+      routines: [routine], doseLog: {}, days: 2, graceMinutes: 60,
+      now: new Date(iso), timeZone: 'Asia/Kolkata'
+    });
+    expect(report('2026-04-30T19:00:00Z').rows[0].missedDates).not.toContain('2026-04-30'); // 00:30 IST, 45 minutes late
+    expect(report('2026-04-30T19:15:00Z').rows[0].missedDates).toContain('2026-04-30'); // 00:45 IST, grace reached
+  });
+
   test('pills left follow the doses ticked since the last count', () => {
     const now = new Date();
     let log = take(take(take({}, day(-3)), day(-1)), day());
@@ -149,12 +192,37 @@ describe('calendar export', () => {
       events: [{ id: 5, name: 'Clinic', date: '2026-05-31', category: 'Medical', assignee: 'Asha' }, { id: 6, date: 'soon' }]
     });
     expect(ics).toContain('SUMMARY:Pill\\; one\\, two\\nthree\r\n');
-    expect(ics).toContain('DTSTART:20260501T080000\r\nDURATION:PT15M\r\nRRULE:FREQ=DAILY');
+    expect(ics).toContain('DTSTART;TZID=UTC:20260501T080000\r\nDURATION:PT15M\r\nRRULE:FREQ=DAILY');
     expect(ics).toContain('BEGIN:VALARM');
     expect(ics).toContain('DTSTART;VALUE=DATE:20260531\r\nDTEND;VALUE=DATE:20260601');
     expect(ics.match(/BEGIN:VEVENT/g)).toHaveLength(2);
     ics.split('\r\n').forEach((line) => expect(Buffer.byteLength(line)).toBeLessThanOrEqual(75));
     expect(ics.replace(/\r\n /g, '')).toContain('दवा '.repeat(30).trim());
+  });
+
+  test('uses the configured time zone for recurring local times and keeps unconfigured times floating', () => {
+    const build = (extra = {}) => care.buildIcs({
+      now: new Date('2026-05-01T12:00:00Z'),
+      routines: [{ ...pill }, { ...pill, id: 2, archived: true, endDate: '2026-05-01' }],
+      events: [],
+      ...extra
+    });
+    const zoned = build({ timeZone: 'America/New_York' });
+    expect(zoned).toContain('DTSTART;TZID=America/New_York:20260501T080000');
+    expect(zoned).toContain('RRULE:FREQ=DAILY');
+    expect(zoned).not.toContain('BEGIN:VTIMEZONE');
+    expect(zoned.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+    expect(build()).toContain('DTSTART:20260501T080000');
+  });
+
+  test('preserves a non-DST IANA zone without inventing timezone rules', () => {
+    const ics = care.buildIcs({
+      now: new Date('2026-05-01T12:00:00Z'), timeZone: 'Asia/Kolkata',
+      routines: [{ ...pill }], events: []
+    });
+    expect(ics).toContain('DTSTART;TZID=Asia/Kolkata:20260501T080000');
+    expect(ics).toContain('RRULE:FREQ=DAILY');
+    expect(ics).not.toContain('BEGIN:VTIMEZONE');
   });
 });
 

@@ -83,6 +83,7 @@ const seedVitals = [
     { date: "2026-08-25", systolic: 118, diastolic: 78, pulse: 70, glucose: 92, temp: 36.6 },
     { date: "2026-08-26", systolic: 120, diastolic: 80, pulse: 72, glucose: 98, temp: 36.6 }
 ];
+const sampleVitalSnapshot = seedVitals.map(vital => Object.assign({}, vital));
 
 const seedEvents = [
     { id: 1, name: "GP Dr. Roberts Clinic Consult", assignee: "Emma (Professional Caregiver)", date: "2026-08-27", category: "Medical" },
@@ -296,6 +297,54 @@ function saveMergeable(key) {
     storageSet(key, state[key]);
 }
 
+function serialiseDoseLog(log) {
+    const care = careLogic();
+    return care && typeof care.serialise === 'function'
+        ? care.serialise(log)
+        : JSON.stringify(log);
+}
+
+function readDoseLogValue(value) {
+    try {
+        const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (err) {
+        return null;
+    }
+}
+
+function handleDoseLogStorage(event) {
+    const care = careLogic();
+    if (!care || !event || event.key !== 'basa_doseLog' || event.newValue === null) return;
+
+    const incoming = readDoseLogValue(event.newValue);
+    if (!incoming) return;
+
+    let mirrored = {};
+    try {
+        const rawMirror = localStorage.getItem('basa_doseLog');
+        mirrored = readDoseLogValue(rawMirror) || {};
+    } catch (err) {
+        // The event payload and current in-memory state still provide a merge base.
+    }
+    const stored = readDoseLogValue(storageGet('doseLog', {})) || {};
+    let merged = care.mergeCollection('doseLog', state.doseLog, mirrored);
+    merged = care.mergeCollection('doseLog', merged, stored);
+    merged = care.mergeCollection('doseLog', merged, incoming);
+
+    const stateChanged = serialiseDoseLog(state.doseLog) !== serialiseDoseLog(merged);
+    if (stateChanged) {
+        state.doseLog = merged;
+        applyDoseLog(new Date());
+        updateUI();
+    }
+
+    if (serialiseDoseLog(mirrored) !== serialiseDoseLog(merged)
+        || serialiseDoseLog(stored) !== serialiseDoseLog(merged)) {
+        storageSet('doseLog', merged);
+    }
+}
+
 // Made-up demo data must always be recognisable as such
 const SIMULATED_BADGE_CLASS = 'px-2 py-0.5 bg-amber-100 text-amber-800 rounded-md text-[10px] font-bold uppercase tracking-wider';
 
@@ -306,17 +355,50 @@ function isSimulatedVital(vital) {
 
 // The sample readings a fresh install starts with
 function isSampleVital(vital) {
-    return !vital.source && seedVitals.some(seed => Object.keys(seed).every(key => seed[key] === vital[key]));
+    return !vital.source && sampleVitalSnapshot.some(seed => Object.keys(seed).every(key => seed[key] === vital[key]));
 }
 
 function isSampleRoutine(routine) {
     return seedRoutines.some(seed => seed.id === routine.id && seed.name === routine.name);
 }
 
+function activeRoutines() {
+    return state.routines.filter(routine => !routine.archived);
+}
+
+function localDateString(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function archiveEndDate(routine, now) {
+    const care = careLogic();
+    if (care) {
+        const clock = care.wallClock(now, state.careSettings.timeZone);
+        const scheduled = care.parseTime(routine.time);
+        const takenToday = care.isDoseTaken(routine, clock.date, state.doseLog);
+        return takenToday || (scheduled !== null && scheduled <= clock.minutes)
+            ? clock.date
+            : care.addDays(clock.date, -1);
+    }
+
+    const today = localDateString(now);
+    const scheduled = parseRoutineTime(routine.time);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    if (routine.completed || (scheduled !== null && scheduled <= nowMinutes)) return today;
+    const yesterday = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    return localDateString(yesterday);
+}
+
 // Keep the newest 10 readings so the chart and table stay readable
 function trimVitals() {
     state.vitals.sort((a, b) => new Date(a.date) - new Date(b.date));
-    state.vitals = state.vitals.slice(-10);
+    while (state.vitals.length > 10) {
+        const simulatedIndex = state.vitals.findIndex(isSimulatedVital);
+        if (simulatedIndex === -1) break;
+        state.vitals.splice(simulatedIndex, 1);
+    }
+    if (state.vitals.length > 10) state.vitals = state.vitals.slice(-10);
 }
 
 // Imported readings do not always contain every metric
@@ -344,7 +426,9 @@ function plainObject(value) {
 // Load every persisted collection into the in-memory state object
 function loadStateFromStorage() {
     state.routines = storageGet('routines', seedRoutines);
-    state.vitals = storageGet('vitals', seedVitals);
+    const storedVitals = storageGet('vitals', sampleVitalSnapshot);
+    state.vitals = (Array.isArray(storedVitals) ? storedVitals : sampleVitalSnapshot)
+        .map(vital => Object.assign({}, vital));
     state.careEvents = storageGet('careEvents', seedEvents);
     state.careNotes = storageGet('careNotes', seedNotes);
     state.vaultDocs = storageGet('vaultDocs', seedVaultDocs);
@@ -407,6 +491,11 @@ function loadProfilesFromStorage() {
 function init() {
     // Load from the NoSQL database mirror (or seed data on first run)
     loadStateFromStorage();
+    if (window.__basaDoseLogStorageListener) {
+        window.removeEventListener('storage', window.__basaDoseLogStorageListener);
+    }
+    window.addEventListener('storage', handleDoseLogStorage);
+    window.__basaDoseLogStorageListener = handleDoseLogStorage;
     
     // Bind navigation tabs
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -693,6 +782,7 @@ async function unlockApiToken(passphrase) {
             return false;
         }
         await syncWithServer({ afterCurrent: true });
+        window.dispatchEvent(new Event('basa-token-unlocked'));
         return true;
     } catch (err) {
         showToast('Could not unlock or sync token. Check browser crypto, storage and connection.', 'error');
@@ -1669,6 +1759,7 @@ function handleAddRoutine(e) {
     const time = document.getElementById('routine-time').value;
     const categoryOption = document.getElementById('routine-category').value;
     const dosage = document.getElementById('routine-dosage').value;
+    const now = new Date();
 
     const newRoutine = {
         id: Date.now(),
@@ -1679,7 +1770,14 @@ function handleAddRoutine(e) {
         completed: false,
         completedTime: null
     };
-    if (careLogic()) newRoutine.startDate = careToday();
+    if (careLogic()) {
+        const care = careLogic();
+        const clock = care.wallClock(now, state.careSettings.timeZone);
+        const scheduled = parseRoutineTime(time);
+        newRoutine.startDate = scheduled !== null && scheduled < clock.minutes
+            ? care.addDays(clock.date, 1)
+            : clock.date;
+    }
 
     state.routines.push(newRoutine);
     saveState();
@@ -1719,13 +1817,14 @@ function markRoutineTaken(routine, now) {
     return date;
 }
 
-// Remove a routine that is no longer needed (for example the sample entries)
+// Archive a routine that is no longer needed while preserving its adherence history
 function removeRoutine(id) {
     const routine = state.routines.find(r => r.id === id);
-    if (!routine) return false;
+    if (!routine || routine.archived) return false;
     const question = translateReminderText(languageDictionary(state.language), 'Remove "%s" from the daily schedule?').replace('%s', () => routine.name);
     if (!window.confirm(question)) return false;
-    state.routines = state.routines.filter(r => r !== routine);
+    routine.archived = true;
+    routine.endDate = archiveEndDate(routine, new Date());
     saveState();
     updateUI();
     return true;
@@ -1734,7 +1833,7 @@ function removeRoutine(id) {
 // Complete Daily Routine Action
 function toggleRoutineComplete(id) {
     const routine = state.routines.find(r => r.id === id);
-    if (!routine) return;
+    if (!routine || routine.archived) return;
 
     const now = new Date();
     applyDoseLog(now);
@@ -1793,12 +1892,15 @@ function parseRoutineTime(time) {
 function getDueReminders(now) {
     const reference = now instanceof Date ? now : new Date();
     const care = careLogic();
-    const nowMinutes = care ? care.wallClock(reference, state.careSettings.timeZone).minutes
-        : (reference.getHours() * 60) + reference.getMinutes();
+    const clock = care ? care.wallClock(reference, state.careSettings.timeZone) : null;
+    const today = clock ? clock.date : localDateString(reference);
+    const nowMinutes = clock ? clock.minutes : (reference.getHours() * 60) + reference.getMinutes();
     const overdue = [];
     const dueSoon = [];
 
     state.routines.forEach(routine => {
+        if (routine.archived) return;
+        if (routine.startDate && routine.startDate > today) return;
         if (routine.completed) return;
         const scheduled = parseRoutineTime(routine.time);
         if (scheduled === null) return;
@@ -2079,14 +2181,19 @@ function applyBackup(backup) {
 function mergeBackup(backup) {
     if (!backup || !backup.data || typeof backup.data !== 'object') return applyBackup(backup);
     const own = buildBackup().data;
+    const localRoutines = state.routines.slice();
     const incoming = backup.data;
     const data = Object.assign({}, own);
+    const incomingRoutines = Array.isArray(incoming.routines) ? incoming.routines : [];
     const union = (key, identify) => {
         if (!Array.isArray(incoming[key])) return;
         const known = new Set(own[key].map(identify));
         data[key] = own[key].concat(incoming[key].filter(record => record && !known.has(identify(record))));
     };
-    ['routines', 'careEvents', 'careNotes', 'vaultDocs'].forEach(key => union(key, record => String(record.id)));
+    data.routines = localRoutines.concat(incomingRoutines.filter(record =>
+        record && !localRoutines.some(local => String(local.id) === String(record.id))
+    ));
+    ['careEvents', 'careNotes', 'vaultDocs'].forEach(key => union(key, record => String(record.id)));
     ['vitals', 'emergencyLog'].forEach(key => union(key, record => JSON.stringify(record)));
     ['parentProfiles', 'childProfiles'].forEach(key => union(key, record => String(record.name).trim().toLowerCase()));
     data.careNotes.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -2157,12 +2264,7 @@ function handleAddVital(e) {
     state.vitals.push(newVital);
     
     // Sort vitals chronologically
-    state.vitals.sort((a, b) => new Date(a.date) - new Date(b.date));
-    
-    // Keep max 10 records to keep SVG chart and layout looking neat
-    if (state.vitals.length > 10) {
-        state.vitals.shift();
-    }
+    trimVitals();
 
     saveState();
     updateUI();
@@ -2272,7 +2374,6 @@ function syncWearables() {
         };
         state.vitals.push(entry);
         state.vitals.sort((a, b) => new Date(a.date) - new Date(b.date));
-        if (state.vitals.length > 10) state.vitals.shift();
     }
 
     const metrics = [];
@@ -2286,6 +2387,7 @@ function syncWearables() {
 
     entry.source = connected.map(p => p.name).join(', ');
     state.wearables.lastSync = now.toISOString();
+    trimVitals();
 
     state.careNotes.unshift({
         id: Date.now(),
@@ -2666,7 +2768,7 @@ function triggerVoiceCommandSim() {
     if (commandText.includes("took my pills") || commandText.includes("took pills")) {
         // Mark all daily schedule items as complete
         let count = 0;
-        state.routines.forEach(r => {
+        activeRoutines().forEach(r => {
             if (r.category === 'medication' && !r.completed) {
                 markRoutineTaken(r, new Date());
                 count++;
@@ -2995,7 +3097,10 @@ function renderVitalsChart(type) {
         const x = padding + i * stepX;
         const ratio = (values[i] - minVal) / valueRange;
         const y = height - padding - ratio * (height - 2 * padding);
-        points.push({ x, y, val: values[i], date: vitalsData[i].date });
+        points.push({
+            x, y, val: values[i], date: vitalsData[i].date,
+            simulated: isSimulatedVital(vitalsData[i])
+        });
     }
 
     // Draw connecting lines polyline path
@@ -3017,24 +3122,28 @@ function renderVitalsChart(type) {
         circle.setAttribute("cx", p.x);
         circle.setAttribute("cy", p.y);
         circle.setAttribute("r", "5");
-        circle.setAttribute("fill", "#ffffff");
-        circle.setAttribute("stroke", "#4f46e5");
+        circle.setAttribute("fill", p.simulated ? "#fef3c7" : "#ffffff");
+        circle.setAttribute("stroke", p.simulated ? "#d97706" : "#4f46e5");
         circle.setAttribute("stroke-width", "2.5");
+        circle.setAttribute("data-simulated", String(p.simulated));
         circle.style.cursor = "pointer";
+        const pointTitle = document.createElementNS("http://www.w3.org/2000/svg", "title");
+        pointTitle.textContent = `${p.simulated ? 'Simulated reading: ' : ''}${p.date}: ${p.val}`;
+        circle.appendChild(pointTitle);
 
         // Dynamic Interactive Mouse tooltip listeners
         circle.addEventListener('mouseover', (e) => {
             circle.setAttribute("r", "8");
-            circle.setAttribute("fill", "#4f46e5");
+            circle.setAttribute("fill", p.simulated ? "#d97706" : "#4f46e5");
             tooltip.classList.remove('hidden');
             tooltip.style.left = `${e.clientX - 40}px`;
             tooltip.style.top = `${e.clientY - 60}px`;
-            tooltip.textContent = `${p.date}: ${p.val}`;
+            tooltip.textContent = `${p.simulated ? '[Simulated] ' : ''}${p.date}: ${p.val}`;
         });
 
         circle.addEventListener('mouseout', () => {
             circle.setAttribute("r", "5");
-            circle.setAttribute("fill", "#ffffff");
+            circle.setAttribute("fill", p.simulated ? "#fef3c7" : "#ffffff");
             tooltip.classList.add('hidden');
         });
 
@@ -3126,15 +3235,16 @@ function updateUI() {
     routineListMain.innerHTML = '';
 
     // Calculate Completion rates
-    const completedCount = state.routines.filter(r => r.completed).length;
-    const totalCount = state.routines.length;
+    const routines = activeRoutines();
+    const completedCount = routines.filter(r => r.completed).length;
+    const totalCount = routines.length;
     const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
     
     document.getElementById('overview-routine-progress-pct').textContent = `${pct}%`;
     document.getElementById('overview-routine-progress-bar').style.width = `${pct}%`;
 
     // Populate Overview Tab Items (first 3)
-    state.routines.slice(0, 3).forEach(r => {
+    routines.slice(0, 3).forEach(r => {
         const item = document.createElement('div');
         item.className = "flex items-center justify-between p-2.5 bg-gray-50 rounded-lg border border-gray-100 text-xs";
         item.innerHTML = `
@@ -3149,7 +3259,7 @@ function updateUI() {
     });
 
     // Populate Scheduler Tab checklist (Complete dynamic list)
-    state.routines.forEach(r => {
+    routines.forEach(r => {
         const item = document.createElement('div');
         item.className = `flex flex-col sm:flex-row sm:items-center sm:justify-between p-4 rounded-xl border transition-all ${r.completed ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200 shadow-sm hover:border-gray-300'}`;
         
@@ -3183,7 +3293,7 @@ function updateUI() {
     // History of completion list populate
     const checkinLog = document.getElementById('scheduler-history-log');
     checkinLog.innerHTML = '';
-    const completedItems = state.routines.filter(r => r.completed);
+    const completedItems = routines.filter(r => r.completed);
     if (completedItems.length === 0) {
         checkinLog.innerHTML = `<p class="text-xs text-gray-400 italic">No check-ins logged for today yet.</p>`;
     } else {
@@ -3385,7 +3495,7 @@ function updateUI() {
     });
 
     // routines completions
-    state.routines.filter(r => r.completed).forEach(r => {
+    activeRoutines().filter(r => r.completed).forEach(r => {
         masterEvents.push({
             time: r.completedTime,
             type: 'routine',

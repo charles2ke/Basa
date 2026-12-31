@@ -263,10 +263,11 @@
 
         (Array.isArray(input.routines) ? input.routines : []).forEach((routine) => {
             const scheduled = isObject(routine) ? parseTime(routine.time) : null;
-            if (scheduled === null) return;
+            if (scheduled === null || routine.archived === true) return;
             // Yesterday is included so a late-evening dose still escalates after midnight
             [clock.date, addDays(clock.date, -1)].forEach((date) => {
                 if (isDate(routine.startDate) && routine.startDate > date) return;
+                if (isDate(routine.endDate) && routine.endDate < date) return;
                 const late = daysBetween(date, clock.date) * 1440 + clock.minutes - scheduled;
                 if (late < 0 || isDoseTaken(routine, date, log)) return;
                 const item = { date, routineId: routine.id, name: String(routine.name || ''), dosage: String(routine.dosage || ''), time: routine.time };
@@ -274,7 +275,7 @@
                     due.push(Object.assign({ kind: 'reminder', key: `reminder|${doseKey(date, routine.id)}|${routine.time}` }, item));
                 }
                 if (escalation.enabled && escalation.contact && routine.category === 'medication'
-                    && late >= grace && late <= ESCALATION_LATE_LIMIT_MINUTES) {
+                    && late >= grace && late <= grace + ESCALATION_LATE_LIMIT_MINUTES) {
                     due.push(Object.assign({ kind: 'missed', key: `missed|${doseKey(date, routine.id)}`, contact: escalation.contact }, item));
                 }
             });
@@ -313,12 +314,16 @@
             const scheduled = parseTime(routine.time);
             const row = { id: routine.id, name: routine.name, dosage: routine.dosage, time: routine.time, taken: 0, missed: 0, missedDates: [] };
             for (let date = first; date <= clock.date; date = addDays(date, 1)) {
-                if (isDoseTaken(routine, date, log)) {
+                const afterStartDate = !start || date >= start;
+                const beforeEndDate = !isDate(routine.endDate) || date <= routine.endDate;
+                if (afterStartDate && beforeEndDate && isDoseTaken(routine, date, log)) {
                     row.taken += 1;
-                } else if (start && date >= start && scheduled !== null
-                    && (date < clock.date || clock.minutes >= scheduled + grace)) {
-                    row.missed += 1;
-                    row.missedDates.push(date);
+                } else if (start && afterStartDate && beforeEndDate && scheduled !== null) {
+                    const late = daysBetween(date, clock.date) * 1440 + clock.minutes - scheduled;
+                    if (late >= grace) {
+                        row.missed += 1;
+                        row.missedDates.push(date);
+                    }
                 }
             }
             row.percent = row.taken + row.missed > 0 ? Math.round((row.taken / (row.taken + row.missed)) * 100) : null;
@@ -384,18 +389,32 @@
         return folded;
     }
 
-    // Times are "floating" (no zone), so a calendar shows 08:00 as 08:00
+    // Times stay floating when no valid zone is configured, otherwise TZID
+    // delegates DST interpretation to the client's IANA database. There is no
+    // VTIMEZONE: finite generated rules can become wrong when timezone laws change.
     function buildIcs(input) {
         const clock = wallClock(input.now, input.timeZone);
         const stamp = `${input.now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z`;
         const compact = (date) => date.replace(/-/g, '');
+        let timeZone = '';
+        if (input.timeZone) {
+            try {
+                new Intl.DateTimeFormat('en-US', { timeZone: input.timeZone });
+                timeZone = input.timeZone;
+            } catch (err) {
+                // An invalid or absent zone retains the original floating-time behavior.
+            }
+        }
         const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//basa//care calendar//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Basa'];
         input.routines.forEach((routine) => {
+            if (routine.archived === true) return;
             const scheduled = parseTime(routine.time);
             if (scheduled === null) return;
             const start = isDate(routine.startDate) ? routine.startDate : clock.date;
+            const dateTime = `${compact(start)}T${pad(Math.floor(scheduled / 60))}${pad(scheduled % 60)}00`;
+            const startLine = `DTSTART${timeZone ? `;TZID=${timeZone}` : ''}:${dateTime}`;
             lines.push('BEGIN:VEVENT', `UID:routine-${icsText(routine.id)}@basa`, `DTSTAMP:${stamp}`,
-                `DTSTART:${compact(start)}T${pad(Math.floor(scheduled / 60))}${pad(scheduled % 60)}00`, 'DURATION:PT15M', 'RRULE:FREQ=DAILY',
+                startLine, 'DURATION:PT15M', 'RRULE:FREQ=DAILY',
                 `SUMMARY:${icsText(routine.name)}`, `DESCRIPTION:${icsText(routine.dosage)}`,
                 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:PT0M', `DESCRIPTION:${icsText(routine.name)}`, 'END:VALARM', 'END:VEVENT');
         });

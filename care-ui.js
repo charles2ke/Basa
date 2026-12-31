@@ -30,6 +30,9 @@
     let escalationDirty = false;
     let hiddenAt = null;
     let lastDay = null;
+    let subscriptionRefreshPromise = null;
+    let subscriptionRefreshQueued = false;
+    let notificationDisableGeneration = 0;
 
     const $ = (id) => doc.getElementById(id);
 
@@ -58,13 +61,29 @@
         return text.replace(/%s/g, () => String(values.shift()));
     }
 
+    function isDomNode(value) {
+        if (!value || typeof value !== 'object') return false;
+        if (typeof root.Node !== 'undefined' && !(value instanceof root.Node)) return false;
+        return value.ownerDocument === doc;
+    }
+
     // Small DOM helper: text always goes through textContent, never through HTML
     function el(tag, className) {
         const node = doc.createElement(tag);
         if (className) node.className = className;
         Array.prototype.slice.call(arguments, 2).forEach((child) => {
             if (child === null || child === undefined || child === '') return;
-            node.appendChild(typeof child === 'object' ? child : doc.createTextNode(String(child)));
+            if (isDomNode(child)) {
+                node.appendChild(child);
+                return;
+            }
+            let text;
+            try {
+                text = String(child);
+            } catch (err) {
+                text = '[Invalid record]';
+            }
+            node.appendChild(doc.createTextNode(text));
         });
         return node;
     }
@@ -79,8 +98,12 @@
 
     function fill(container, children, emptyText) {
         container.textContent = '';
-        children.forEach((child) => container.appendChild(child));
-        if (children.length === 0 && emptyText) {
+        const safeChildren = Array.isArray(children) ? children : [];
+        safeChildren.forEach((child) => {
+            if (isDomNode(child)) container.appendChild(child);
+            else container.appendChild(el('span', '', child));
+        });
+        if (safeChildren.length === 0 && emptyText) {
             container.appendChild(el(container.nodeName === 'UL' ? 'li' : 'p', 'text-xs text-gray-500', emptyText));
         }
     }
@@ -103,7 +126,11 @@
     }
 
     function medicines() {
-        return app.getState().routines.filter((routine) => routine.category === 'medication');
+        return app.getState().routines.filter((routine) => isActiveRoutine(routine) && routine.category === 'medication');
+    }
+
+    function isActiveRoutine(routine) {
+        return !!routine && !routine.archived && !routine.endDate;
     }
 
     function person() {
@@ -191,8 +218,8 @@
 
     function biometricAvailable() {
         const api = root.PublicKeyCredential;
-        if (!api || !api.isUserVerifyingPlatformAuthenticator) return Promise.resolve(false);
-        return api.isUserVerifyingPlatformAuthenticator().catch(() => false);
+        if (!api || typeof api.isUserVerifyingPlatformAuthenticatorAvailable !== 'function') return Promise.resolve(false);
+        return api.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
     }
 
     function addBiometric() {
@@ -281,6 +308,7 @@
             } else {
                 if (hiddenAt !== null && Date.now() - hiddenAt >= LOCK_AFTER_HIDDEN_MS) lock();
                 hiddenAt = null;
+                refreshSubscription();
             }
         });
         lock();
@@ -289,7 +317,21 @@
     // --- Reminders -----------------------------------------------------------
 
     function notificationSettings() {
-        return Object.assign({ mode: 'off', reminders: true, escalations: false, endpoint: null }, readLocal(NOTIFY_KEY));
+        return Object.assign({ mode: 'off', reminders: true, escalations: false, endpoint: null, pendingDeleteEndpoint: null, pendingDeleteEndpoints: [] }, readLocal(NOTIFY_KEY));
+    }
+
+    function pendingDeleteEndpoints(settings) {
+        const values = Array.isArray(settings.pendingDeleteEndpoints) ? settings.pendingDeleteEndpoints.slice() : [];
+        if (typeof settings.pendingDeleteEndpoint === 'string' && settings.pendingDeleteEndpoint) values.unshift(settings.pendingDeleteEndpoint);
+        return Array.from(new Set(values.filter((endpoint) => typeof endpoint === 'string' && endpoint)));
+    }
+
+    function rememberPendingDelete(settings, endpoint) {
+        if (typeof endpoint !== 'string' || !endpoint) return;
+        const endpoints = pendingDeleteEndpoints(settings).concat(endpoint).filter((value, index, all) => all.indexOf(value) === index);
+        settings.pendingDeleteEndpoints = endpoints;
+        settings.pendingDeleteEndpoint = endpoints[0] || null;
+        writeLocal(NOTIFY_KEY, settings);
     }
 
     function notificationsSupported() {
@@ -314,7 +356,7 @@
 
     // Resolves 'push' when the server will deliver reminders, 'page' when it
     // cannot, and 'offline' when the server could not be asked
-    async function connectPush(settings) {
+    async function connectPush(settings, disableGeneration) {
         const response = await api('push');
         if (!response) return app.isServerSyncEnabled() ? 'offline' : 'page';
         if (!response.ok) return 'offline';
@@ -338,11 +380,16 @@
         if (!saved) return 'offline';
         if (!saved.ok) return 'page';
         settings.endpoint = subscription.endpoint;
+        const current = notificationSettings();
+        if (typeof disableGeneration === 'number' && current.mode === 'off' && disableGeneration !== notificationDisableGeneration) {
+            rememberPendingDelete(Object.assign({}, current, { mode: 'off', endpoint: subscription.endpoint }), subscription.endpoint);
+        }
         return 'push';
     }
 
     async function enableNotifications() {
         if (!notificationsSupported()) return setStatus('notify-status', t('This browser cannot show notifications. On iPhone, add Basa to the home screen first.'));
+        const disableGenerationAtStart = notificationDisableGeneration;
         const settings = notificationSettings();
         settings.reminders = $('notify-reminders').checked;
         settings.escalations = $('notify-escalations').checked;
@@ -352,13 +399,32 @@
         }
         let mode = 'page';
         try {
-            mode = await connectPush(settings);
+            mode = await connectPush(settings, disableGenerationAtStart);
+            if (notificationDisableGeneration !== disableGenerationAtStart && notificationSettings().mode === 'off') {
+                await disableNotifications();
+                return undefined;
+            }
             if (mode !== 'push') await root.navigator.serviceWorker.register('sw.js');
         } catch (err) {
             mode = 'page';
         }
         settings.mode = mode === 'push' ? 'push' : 'page';
-        writeLocal(NOTIFY_KEY, settings);
+        if (mode === 'push') {
+            const fresh = notificationSettings();
+            const endpoint = settings.endpoint;
+            if (typeof endpoint === 'string' && endpoint) {
+                const remaining = pendingDeleteEndpoints(fresh).filter((value) => value !== endpoint);
+                fresh.pendingDeleteEndpoints = remaining;
+                fresh.pendingDeleteEndpoint = remaining[0] || null;
+            }
+            fresh.endpoint = endpoint || fresh.endpoint || null;
+            fresh.reminders = settings.reminders;
+            fresh.escalations = settings.escalations;
+            fresh.mode = 'push';
+            writeLocal(NOTIFY_KEY, fresh);
+        } else {
+            writeLocal(NOTIFY_KEY, settings);
+        }
         renderNotifications();
         setStatus('notify-status', mode === 'offline' ? t('The server could not be reached. Turn reminders on again later.') : t('Reminders are on.'));
         checkReminders();
@@ -366,12 +432,37 @@
     }
 
     async function disableNotifications() {
+        notificationDisableGeneration += 1;
         const settings = notificationSettings();
-        writeLocal(NOTIFY_KEY, Object.assign(settings, { mode: 'off' }));
+        const endpoints = pendingDeleteEndpoints(settings);
+        if (typeof settings.endpoint === 'string' && settings.endpoint) {
+            endpoints.push(settings.endpoint);
+        }
+        const uniqueEndpoints = Array.from(new Set(endpoints));
+        const off = Object.assign({}, settings, {
+            mode: 'off',
+            pendingDeleteEndpoints: uniqueEndpoints,
+            pendingDeleteEndpoint: uniqueEndpoints[0] || null
+        });
+        writeLocal(NOTIFY_KEY, off);
         renderNotifications();
         setStatus('notify-status', t('Reminders are off.'));
         try {
-            if (settings.endpoint) await api('push/subscription', { method: 'DELETE', body: { endpoint: settings.endpoint } });
+            for (const endpoint of uniqueEndpoints.slice()) {
+                const removed = await api('push/subscription', { method: 'DELETE', body: { endpoint } });
+                if (removed && removed.ok) {
+                    const current = notificationSettings();
+                    const remaining = (Array.isArray(current.pendingDeleteEndpoints) ? current.pendingDeleteEndpoints : [])
+                        .filter((value) => value !== endpoint);
+                    const endpointStillActive = current.mode === 'off' && current.endpoint === endpoint;
+                    writeLocal(NOTIFY_KEY, Object.assign({}, current, {
+                        endpoint: endpointStillActive ? null : current.endpoint,
+                        pendingDeleteEndpoints: remaining,
+                        pendingDeleteEndpoint: remaining[0] || null
+                    }));
+                }
+            }
+            if (notificationSettings().mode !== 'off') return;
             const registration = await root.navigator.serviceWorker.getRegistration();
             if (!registration) return;
             const subscription = registration.pushManager && await registration.pushManager.getSubscription();
@@ -383,22 +474,76 @@
     }
 
     // Keep the server informed about the name, language and choices of this device
-    async function refreshSubscription() {
+    function refreshSubscription() {
         const settings = notificationSettings();
-        if (settings.mode === 'off' || !notificationsSupported() || root.Notification.permission !== 'granted') return;
-        try {
-            const mode = await connectPush(settings);
-            if (mode === 'offline') return;
-            if (notificationSettings().mode === 'off') { // turned off meanwhile
-                await disableNotifications();
-                return;
-            }
-            settings.mode = mode;
-            writeLocal(NOTIFY_KEY, settings);
-            renderNotifications();
-        } catch (err) {
-            /* Keep the current mode and try again on the next start. */
+        if (subscriptionRefreshPromise) {
+            subscriptionRefreshQueued = true;
+            return subscriptionRefreshPromise;
         }
+        if (settings.mode === 'off' && pendingDeleteEndpoints(settings).length === 0) return Promise.resolve();
+        subscriptionRefreshQueued = false;
+        subscriptionRefreshPromise = (async () => {
+            do {
+                subscriptionRefreshQueued = false;
+                let latest = notificationSettings();
+                const pendingEndpoints = pendingDeleteEndpoints(latest);
+                for (const endpoint of pendingEndpoints) {
+                    const freshIntent = notificationSettings();
+                    if (freshIntent.mode !== 'off' && freshIntent.endpoint === endpoint) {
+                        const remaining = pendingDeleteEndpoints(freshIntent).filter((value) => value !== endpoint);
+                        writeLocal(NOTIFY_KEY, Object.assign({}, freshIntent, {
+                            pendingDeleteEndpoints: remaining,
+                            pendingDeleteEndpoint: remaining[0] || null
+                        }));
+                        continue;
+                    }
+                    try {
+                        const removed = await api('push/subscription', {
+                            method: 'DELETE',
+                            body: { endpoint }
+                        });
+                        if (removed && removed.ok) {
+                            const fresh = notificationSettings();
+                            const remaining = pendingDeleteEndpoints(fresh).filter((value) => value !== endpoint);
+                            const currentEndpoint = fresh.mode === 'off' && fresh.endpoint === endpoint ? null : fresh.endpoint;
+                            writeLocal(NOTIFY_KEY, Object.assign({}, fresh, {
+                                endpoint: currentEndpoint,
+                                pendingDeleteEndpoints: remaining,
+                                pendingDeleteEndpoint: remaining[0] || null
+                            }));
+                        }
+                    } catch (err) {
+                        break;
+                    }
+                }
+                latest = notificationSettings();
+                if (latest.mode === 'off' || !notificationsSupported() || root.Notification.permission !== 'granted') break;
+                try {
+                    const mode = await connectPush(latest, notificationDisableGeneration);
+                    if (mode === 'offline') break;
+                    if (notificationSettings().mode === 'off') {
+                        await disableNotifications();
+                        break;
+                    }
+                    const fresh = notificationSettings();
+                    if (fresh.mode === 'off') break;
+                    fresh.mode = mode;
+                    if (Object.prototype.hasOwnProperty.call(latest, 'endpoint')) fresh.endpoint = latest.endpoint;
+                    writeLocal(NOTIFY_KEY, fresh);
+                    renderNotifications();
+                } catch (err) {
+                    /* Keep the current mode and try again on reconnection or the next change. */
+                }
+            } while (subscriptionRefreshQueued);
+        })();
+        const promise = subscriptionRefreshPromise;
+        promise.finally(() => {
+            const retry = subscriptionRefreshQueued;
+            subscriptionRefreshPromise = null;
+            subscriptionRefreshQueued = false;
+            if (retry) refreshSubscription();
+        }).catch(() => {});
+        return promise;
     }
 
     function changeNotificationChoice() {
@@ -445,7 +590,7 @@
         const oldest = new Date(reference.getTime() - 7 * 86400000).toISOString();
         Object.keys(sent).forEach((key) => { if (sent[key] < oldest) delete sent[key]; });
         const due = care.dueNotifications({
-            now: reference, timeZone: rules.timeZone, routines: state.routines, doseLog: state.doseLog,
+            now: reference, timeZone: rules.timeZone, routines: state.routines.filter(isActiveRoutine), doseLog: state.doseLog,
             escalation: { enabled: rules.escalation, graceMinutes: rules.graceMinutes, contact: rules.contact }
         }).filter((item) => !sent[item.key] && (item.kind === 'reminder' ? settings.reminders
             : settings.escalations && samePerson(rules.contact, person())));
@@ -617,7 +762,11 @@
 
     function openRequests() {
         return visibleRequests().filter((request) => !request.doneAt)
-            .sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || String(a.createdAt).localeCompare(String(b.createdAt)));
+            .sort((a, b) => {
+                const aDate = typeof a.dueDate === 'string' ? a.dueDate : '';
+                const bDate = typeof b.dueDate === 'string' ? b.dueDate : '';
+                return (aDate || '9999').localeCompare(bDate || '9999') || String(a.createdAt).localeCompare(String(b.createdAt));
+            });
     }
 
     function renderRequests() {
@@ -722,7 +871,7 @@
         const firstId = Date.now();
         template.routines.forEach(([name, time, category], index) => {
             const source = `${template.id}-${index}`;
-            if (state.routines.some((routine) => routine.template === source)) return;
+            if (state.routines.some((routine) => isActiveRoutine(routine) && routine.template === source)) return;
             state.routines.push({ id: firstId + index, name: t(name), time, category, dosage: '', completed: false, completedTime: null, startDate: today(), template: source });
         });
         state.routines.sort((a, b) => String(a.time).localeCompare(String(b.time)));
@@ -827,7 +976,7 @@
         const body = el('tbody');
         rows.forEach((row) => {
             const line = el('tr', 'border-b border-gray-200 align-top');
-            row.forEach((value) => line.appendChild(el('td', 'py-2 pr-3', value)));
+            (Array.isArray(row) ? row : []).forEach((value) => line.appendChild(el('td', 'py-2 pr-3', value)));
             body.appendChild(line);
         });
         return el('table', 'w-full border-collapse text-sm', el('thead', '', head), body);
@@ -875,13 +1024,6 @@
         const list = el('ul', 'list-disc pl-5 space-y-1');
         fill(list, items.map((item) => el('li', 'break-words', item)), emptyText);
         return list;
-    }
-
-    function profileSection() {
-        const profile = app.getState().parentProfile || {};
-        const facts = [['Date of Birth', profile.dob], ['Blood Group', profile.blood], ['Conditions', profile.conditions],
-            ['Allergies', profile.allergies], ['Doctor', [profile.doctor, profile.doctorPhone].filter(Boolean).join(', ')]];
-        return section(profile.name || t('No parent profile saved'), lines(facts.map(([label, value]) => `${t(label)}: ${value || t('Not recorded')}`)));
     }
 
     // Reports for a doctor never contain made-up readings
@@ -945,15 +1087,14 @@
     function doctorReport() {
         const days = reportDays();
         const result = adherenceFor(days);
-        return [profileSection(),
-            section(t('Doses Taken'), adherenceTable(result, true), el('p', 'text-xs text-gray-600', t('As recorded in Basa. An unticked dose counts as missed.'))),
+        return [section(t('Doses Taken'), adherenceTable(result, true), el('p', 'text-xs text-gray-600', t('As recorded in Basa. An unticked dose counts as missed.'))),
             vitalsSection(result.from), journalSection(result.from), notesSection(result.from), questionsSection()];
     }
 
     function visitSummary() {
         const from = care.addDays(today(), -14);
         const medicineLines = medicines().map((routine) => [routineLabel(routine), routine.dosage, routine.time].filter(Boolean).join(' - '));
-        return [profileSection(), section(t('Medicines'), lines(medicineLines, t('None'))), vitalsSection(null), journalSection(from), questionsSection()];
+        return [section(t('Medicines'), lines(medicineLines, t('None'))), vitalsSection(null), journalSection(from), questionsSection()];
     }
 
     function weekPlan() {
@@ -962,7 +1103,7 @@
         for (let day = 0; day < 7; day += 1) {
             const date = care.addDays(today(), day);
             const weekday = new Date(`${date}T00:00:00Z`).toLocaleDateString(state.language, { weekday: 'long', timeZone: 'UTC' });
-            const routines = state.routines.filter((routine) => !routine.startDate || routine.startDate <= date)
+            const routines = state.routines.filter((routine) => isActiveRoutine(routine) && (!routine.startDate || routine.startDate <= date))
                 .slice().sort((a, b) => String(a.time).localeCompare(String(b.time))).map((routine) => el('div', '', `☐ ${routine.time} ${routineLabel(routine)}`));
             const events = state.careEvents.filter((item) => item.date === date).map((item) => el('div', '', [item.name, item.assignee].filter(Boolean).join(' - ')))
                 .concat(openRequests().filter((request) => request.dueDate === date).map((request) => el('div', '', [request.title, request.claimedBy].filter(Boolean).join(' - '))));
@@ -1009,9 +1150,15 @@
     function exportCalendar() {
         const state = app.getState();
         const requests = openRequests().filter((request) => request.dueDate)
-            .map((request) => ({ id: `request-${request.id}`, name: request.title, date: request.dueDate, assignee: request.claimedBy, category: t('Help Requests') }));
+            .map((request) => ({
+                id: `request-${typeof request.id === 'string' || typeof request.id === 'number' ? request.id : ''}`,
+                name: typeof request.title === 'string' ? request.title : String(request.title == null ? '' : request.title),
+                date: typeof request.dueDate === 'string' ? request.dueDate : '',
+                assignee: typeof request.claimedBy === 'string' ? request.claimedBy : '',
+                category: t('Help Requests')
+            })).filter((request) => request.date);
         app.downloadFile('basa-calendar.ics', care.buildIcs({
-            routines: state.routines, events: state.careEvents.concat(requests), now: new Date(), timeZone: timeZone()
+            routines: state.routines.filter(isActiveRoutine), events: state.careEvents.concat(requests), now: new Date(), timeZone: timeZone()
         }), 'text/calendar');
     }
 
@@ -1101,11 +1248,13 @@
         if (lastDay !== null && day !== lastDay) app.updateUI(); // a new day starts with open routines
         lastDay = day;
         checkReminders();
+        refreshSubscription();
     }
 
     function init(helpers) {
         app = helpers;
         const on = (id, type, handler) => $(id).addEventListener(type, handler);
+        root.addEventListener('online', refreshSubscription);
 
         on('care-person', 'change', () => {
             writeLocal(PERSON_KEY, $('care-person').value.trim() || null);
@@ -1140,6 +1289,7 @@
         on('health-import-file', 'change', importHealth);
         root.addEventListener('beforeprint', preparePrint);
         root.addEventListener('afterprint', finishPrint);
+        root.addEventListener('basa-token-unlocked', refreshSubscription);
 
         if (Intl.supportedValuesOf) {
             fill($('time-zones'), Intl.supportedValuesOf('timeZone').map((zone) => {

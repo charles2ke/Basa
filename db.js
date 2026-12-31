@@ -157,6 +157,61 @@
         return `${KEY_PREFIX}${key}`;
     }
 
+    function parseMirror(key) {
+        const raw = readMirror(key);
+        if (raw === null || raw === undefined) return undefined;
+        try {
+            return JSON.parse(raw);
+        } catch (err) {
+            return undefined;
+        }
+    }
+
+    function mergeLocalValue(key, current, incoming) {
+        if (key !== 'doseLog' || !global.BasaCare ||
+            typeof global.BasaCare.mergeCollection !== 'function') return incoming;
+        return global.BasaCare.mergeCollection(key, current, incoming);
+    }
+
+    function sameCollectionValue(key, a, b) {
+        const care = global.BasaCare;
+        if (key === 'doseLog' && care && typeof care.serialise === 'function') {
+            return care.serialise(a) === care.serialise(b);
+        }
+        return JSON.stringify(a) === JSON.stringify(b);
+    }
+
+    function laterTimestamp(a, b) {
+        return a && b ? (a > b ? a : b) : (a || b);
+    }
+
+    function putLocal(db, key, value, timestamp, attempt) {
+        return db.get(docId(key)).catch(() => null).then((existing) => {
+            const merged = key === 'doseLog' ? mergeLocalValue(key, existing && existing.value, value) : value;
+            const writeTimestamp = key === 'doseLog'
+                ? laterTimestamp(timestamp, laterTimestamp(existing && existing.updatedAt, readMeta()[key]))
+                : timestamp;
+            return db.put({
+                _id: docId(key),
+                _rev: existing ? existing._rev : undefined,
+                value: merged,
+                updatedAt: writeTimestamp
+            }).then(() => {
+                if (key === 'doseLog') {
+                    const latest = mergeLocalValue(key, parseMirror(key), merged);
+                    writeMirror(key, JSON.stringify(latest));
+                    writeMeta(key, laterTimestamp(writeTimestamp, readMeta()[key]));
+                }
+                return true;
+            }).catch((err) => {
+                if (key === 'doseLog' && err && err.status === 409 && attempt < 5) {
+                    return putLocal(db, key, merged, writeTimestamp, attempt + 1);
+                }
+                return false;
+            });
+        });
+    }
+
     function readMirror(key) {
         if (!hasLocalStorage()) return null;
         try {
@@ -202,14 +257,7 @@
         if (!db) return Promise.resolve(false);
 
         writeChain = writeChain
-            .then(() => db.get(docId(key)).catch(() => null))
-            .then((existing) => db.put({
-                _id: docId(key),
-                _rev: existing ? existing._rev : undefined,
-                value: value,
-                updatedAt: timestamp
-            }))
-            .then(() => true)
+            .then(() => putLocal(db, key, value, timestamp, 0))
             .catch(() => false);
 
         return writeChain;
@@ -322,11 +370,16 @@
     // stale collections look newer than edits made on other devices.
     function save(key, value, mirrorValue) {
         const rawMirror = readMirror(key);
-        if (mirrorMatchesValue(rawMirror, value, mirrorValue) && readMeta()[key]) return Promise.resolve(true);
+        const localValue = key === 'doseLog' ? mergeLocalValue(key, parseMirror(key), value) : value;
+        const localMirrorValue = key === 'doseLog' ? JSON.stringify(localValue) : mirrorValue;
+        if (mirrorMatchesValue(rawMirror, localValue, localMirrorValue) && readMeta()[key]) return Promise.resolve(true);
         const timestamp = new Date().toISOString();
-        writeMirror(key, mirrorValue);
-        writeMeta(key, timestamp);
-        return Promise.all([persist(key, value, timestamp), pushRemote(key, value, timestamp)])
+        // The localStorage fallback has no atomic compare-and-swap. App-level
+        // storage-event reconciliation is needed across tabs, and still cannot
+        // serialize a true simultaneous read/merge/write race by itself.
+        writeMirror(key, localMirrorValue);
+        writeMeta(key, key === 'doseLog' ? laterTimestamp(timestamp, readMeta()[key]) : timestamp);
+        return Promise.all([persist(key, localValue, timestamp), pushRemote(key, localValue, timestamp)])
             .then((results) => results[0]);
     }
 
@@ -545,12 +598,15 @@
             const base = apiBase();
             if (!base || apiTokenLocked()) return Promise.resolve(null);
             const settings = options || {};
+            const credential = apiCredential();
             return Promise.resolve()
-                .then(() => global.fetch(`${base}/${path}`, {
-                    method: settings.method || 'GET',
-                    headers: apiHeaders(),
-                    body: settings.body === undefined ? undefined : JSON.stringify(settings.body)
-                }))
+                .then(() => !apiCredentialMatches(credential) || apiTokenLocked() ? null :
+                    global.fetch(`${base}/${path}`, {
+                        method: settings.method || 'GET',
+                        headers: apiHeaders(),
+                        body: settings.body === undefined ? undefined : JSON.stringify(settings.body)
+                    }))
+                    .then((response) => apiCredentialMatches(credential) ? response : null)
                 .catch(() => null);
         },
 
@@ -652,12 +708,26 @@
             return db.allDocs({ include_docs: true, startkey: KEY_PREFIX, endkey: `${KEY_PREFIX}\uffff` })
                 .then((result) => {
                     const data = {};
+                    const writes = [];
                     const meta = readMeta();
                     (result.rows || []).forEach((row) => {
                         if (!row.doc || typeof row.doc._id !== 'string') return;
                         const key = row.doc._id.slice(KEY_PREFIX.length);
                         const localTimestamp = meta[key];
                         const remoteTimestamp = row.doc.updatedAt;
+
+                        if (key === 'doseLog' && global.BasaCare &&
+                            typeof global.BasaCare.mergeCollection === 'function') {
+                            const merged = mergeLocalValue(key, parseMirror(key), row.doc.value);
+                            const newest = laterTimestamp(localTimestamp, remoteTimestamp);
+                            data[key] = merged;
+                            writeMirror(key, JSON.stringify(merged));
+                            if (newest) writeMeta(key, newest);
+                            if (!sameCollectionValue(key, merged, row.doc.value)) {
+                                writes.push(persist(key, merged, newest || new Date().toISOString()));
+                            }
+                            return;
+                        }
 
                         // A write that has not reached PouchDB yet (for example
                         // when the page was reloaded straight after saving) must
@@ -670,7 +740,7 @@
                         writeMirror(key, JSON.stringify(row.doc.value));
                         if (remoteTimestamp) writeMeta(key, remoteTimestamp);
                     });
-                    return data;
+                    return Promise.all(writes).then(() => data);
                 })
                 .catch(() => ({}));
     }
