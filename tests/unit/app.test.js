@@ -79,6 +79,38 @@ describe('Basa Dashboard Unit Tests', () => {
     expect(document.getElementById('btn-quick-sos')).not.toBeNull();
   });
 
+  test('persists undated legacy completions once, even without later edits', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-05-01T10:00:00Z'));
+    const routines = [
+      { id: 1, name: 'Legacy pill', time: '08:00', category: 'medication', completed: true, completedTime: '08:05' },
+      { id: 2, name: 'Undone pill', time: '08:00', category: 'medication', completed: true, completedTime: '08:05' },
+      { id: 3, name: 'Pending pill', time: '08:00', category: 'medication', completed: false }
+    ];
+    localStorage.setItem('basa_routines', JSON.stringify(routines));
+    localStorage.setItem('basa_careSettings', JSON.stringify({ timeZone: 'UTC' }));
+    localStorage.setItem('basa_emergencyLocation', JSON.stringify({ countryCode: 'US', source: 'manual' }));
+    localStorage.setItem('basa_doseLog', JSON.stringify({
+      '2026-05-01|2': { takes: {}, undone: {} }
+    }));
+
+    require('../../app.js');
+    let saved = JSON.parse(localStorage.getItem('basa_routines'));
+    expect(saved[0]).toMatchObject({ completed: true, completedOn: '2026-05-01' });
+    expect(saved[1].completed).toBe(false);
+    expect(saved[2].completed).toBe(false);
+
+    window.updateUI();
+    expect(JSON.parse(localStorage.getItem('basa_routines'))).toEqual(saved);
+
+    jest.setSystemTime(new Date('2026-05-02T10:00:00Z'));
+    jest.resetModules();
+    require('../../app.js');
+    expect(window.state.routines.every(routine => !routine.completed)).toBe(true);
+    expect(window.getDueReminders().overdue.some(reminder => reminder.id === 1)).toBe(true);
+    saved = JSON.parse(localStorage.getItem('basa_routines'));
+    expect(saved[0].completedOn).toBe('2026-05-01');
+  });
+
   test('loads state from localStorage if available', () => {
     const customRoutines = [{ id: 99, name: "Test Medication", time: "09:00", category: "medication", dosage: "1 pill", completed: false }];
     const customVitals = [{ date: "2026-08-22", systolic: 120, diastolic: 80, pulse: 70, glucose: 90, temp: 36.6 }];

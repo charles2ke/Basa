@@ -258,7 +258,9 @@ function applyDoseLog(now) {
     const care = careLogic();
     if (!care) return;
     const today = careToday(now);
+    let migratedLegacyCompletion = false;
     state.routines.forEach(routine => {
+        if (routine.completed && !routine.completedOn) migratedLegacyCompletion = true;
         const entry = state.doseLog[care.doseKey(today, routine.id)];
         if (entry) {
             const takenAt = care.takenAt(entry);
@@ -273,6 +275,7 @@ function applyDoseLog(now) {
             routine.completedOn = null;
         }
     });
+    if (migratedLegacyCompletion) saveRoutines();
 }
 
 // The flags derived above must not make a device's routine list look newer than
